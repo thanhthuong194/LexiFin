@@ -13,7 +13,7 @@ import polars as pl
 from sec_edgar_downloader import Downloader  # type: ignore[attr-defined]  # no __all__
 
 from src.data_pipeline.contracts.ingestion import FormType, RawArtifact
-from src.data_pipeline.storage.bronze import artifact_for_path
+from src.data_pipeline.storage.bronze import FileHashCache, artifact_for_path
 
 SEC_COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FILING_DATE_PATTERNS = (
@@ -164,17 +164,21 @@ def _filing_date(full_submission: Path) -> date | None:
     return None
 
 
-def inspect_filing_directory(directory: Path, data_dir: Path) -> DownloadedFiling:
+def inspect_filing_directory(
+    directory: Path, data_dir: Path, hashes: FileHashCache
+) -> DownloadedFiling:
     """Validate and describe artifacts in one accession directory."""
 
     full_submission = directory / "full-submission.txt"
     if not full_submission.is_file() or full_submission.stat().st_size == 0:
         raise ValueError(f"Missing or empty filing submission: {full_submission}")
 
-    artifacts = [artifact_for_path("full_submission", full_submission, data_dir)]
+    artifacts = [
+        artifact_for_path("full_submission", full_submission, data_dir, hashes)
+    ]
     primary_documents = sorted(directory.glob("primary-document.*"))
     artifacts.extend(
-        artifact_for_path("primary_document", path, data_dir)
+        artifact_for_path("primary_document", path, data_dir, hashes)
         for path in primary_documents
         if path.is_file() and path.stat().st_size > 0
     )

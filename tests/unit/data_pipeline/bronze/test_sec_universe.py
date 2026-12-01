@@ -89,3 +89,85 @@ def test_primary_ticker_tie_breaks_alphabetically_and_limit_is_unique_ciks() -> 
             holdings_as_of_date=date(2026, 1, 1),
             company_limit=2,
         )
+
+
+def _reference_weights(rows: list[tuple[str, str, float]]) -> dict[str, float]:
+    # Pre-refactor aggregation loop, kept verbatim in shape to pin float order.
+    companies: dict[str, dict[str, object]] = {}
+    for cik, ticker, weight in rows:
+        company = companies.setdefault(cik, {"weights": {}})
+        weights = company["weights"]
+        assert isinstance(weights, dict)
+        weights[ticker] = float(weights.get(ticker, 0.0)) + weight
+    totals: dict[str, float] = {}
+    for cik, company in companies.items():
+        weights = company["weights"]
+        assert isinstance(weights, dict)
+        totals[cik] = sum(float(weight) for weight in weights.values())
+    return totals
+
+
+@pytest.mark.unit
+def test_weight_sums_keep_row_and_first_seen_ticker_order() -> None:
+    tickers = ["GOOGX", "GOOG", "googl", "BRK.B", "XYZ", "XYZ", "XYZ", "ZZZ", "AAA"]
+    weights = [0.3, 0.2, 0.1, 0.6, 0.1, 0.2, 0.3, 0.3, 0.3]
+    holdings = pl.DataFrame(
+        {
+            "Ticker": [*tickers, "NOPE"],
+            "Name": ["x"] * 10,
+            "Asset Class": ["Equity"] * 10,
+            "Weight (%)": [*weights, 9.0],
+        }
+    )
+    ciks = {
+        "GOOGL": "0000000001",
+        "GOOG": "0000000001",
+        "GOOGX": "0000000001",
+        "BRK-B": "0000000002",
+        "XYZ": "0000000003",
+        "ZZZ": "0000000004",
+        "AAA": "0000000004",
+    }
+    mapping = pl.DataFrame(
+        {
+            "ticker": list(ciks),
+            "company_name": ["A", "C", "X", "Berkshire", "Xyz", "Two Z", "Two A"],
+            "cik": list(ciks.values()),
+        }
+    )
+
+    result = build_sec_universe(
+        holdings,
+        mapping,
+        snapshot_id="snapshot",
+        holdings_as_of_date=date(2026, 1, 1),
+        company_limit=4,
+    )
+
+    expected = _reference_weights(
+        [
+            (ciks[normalize_ticker(t)], normalize_ticker(t), w)
+            for t, w in zip(tickers, weights, strict=True)
+        ]
+    )
+    # Order-sensitive sums: row order per ticker, first-seen order per company.
+    assert expected["0000000003"] == 0.1 + 0.2 + 0.3 != 0.6
+    assert expected["0000000001"] == 0.6 != 0.2 + 0.1 + 0.3
+    by_cik = {member.cik: member for member in result.members}
+    assert {cik: m.weight_pct for cik, m in by_cik.items()} == expected
+    assert [(m.rank, m.cik) for m in result.members] == [
+        (1, "0000000003"),
+        (2, "0000000001"),
+        (3, "0000000002"),
+        (4, "0000000004"),
+    ]
+    assert [m.primary_ticker for m in result.members] == [
+        "XYZ",
+        "GOOGX",
+        "BRK-B",
+        "AAA",
+    ]
+    assert by_cik["0000000001"].ticker_aliases == ("GOOG", "GOOGL", "GOOGX")
+    assert by_cik["0000000004"].ticker_aliases == ("AAA", "ZZZ")
+    assert by_cik["0000000004"].company_name == "Two Z"
+    assert result.unmapped_tickers == ("NOPE",)

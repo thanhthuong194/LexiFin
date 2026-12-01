@@ -8,6 +8,10 @@ from datetime import date, datetime
 import httpx
 import polars as pl
 
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+
 IVV_HOLDINGS_URL = (
     "https://www.ishares.com/us/products/239726/ishares-core-sp-500-etf/"
     "1467271812596.ajax?fileType=csv&fileName=IVV_holdings&dataType=fund"
@@ -22,7 +26,10 @@ ISHARES_HEADERS = {
     "Referer": IVV_PRODUCT_URL,
     "User-Agent": "Mozilla/5.0 (compatible; LexiFin/0.1; IVV holdings ingestion)",
 }
-REQUIRED_COLUMNS = ("Ticker", "Name", "Asset Class", "Weight (%)")
+TEXT_COLUMNS = ("Ticker", "Name", "Asset Class")
+REQUIRED_COLUMNS = (*TEXT_COLUMNS, "Weight (%)")  # output columns
+# Old format first; iShares replaced "Weight (%)" with "Market Weight" in 2026-11.
+WEIGHT_COLUMNS = ("Weight (%)", "Market Weight")
 
 
 @dataclass(frozen=True)
@@ -110,26 +117,40 @@ def parse_ivv_holdings(raw_csv: bytes) -> ParsedIVVHoldings:
     try:
         table = pl.read_csv(
             io.BytesIO(table_bytes),
-            schema_overrides={column: pl.String for column in REQUIRED_COLUMNS},
+            infer_schema=False,
             truncate_ragged_lines=True,
         )
     except pl.exceptions.PolarsError as error:
         raise ValueError("Could not parse the IVV holdings table") from error
 
-    missing = sorted(set(REQUIRED_COLUMNS) - set(table.columns))
+    missing = sorted(set(TEXT_COLUMNS) - set(table.columns))
     if missing:
         raise ValueError(f"IVV holdings is missing required columns: {missing}")
+    weight_column = next((c for c in WEIGHT_COLUMNS if c in table.columns), None)
+    if weight_column is None:
+        raise ValueError(
+            f"IVV holdings has no weight column {list(WEIGHT_COLUMNS)}; "
+            f"found {table.columns}"
+        )
 
     table = table.with_columns(
         pl.col("Ticker").str.strip_chars(),
         pl.col("Name").str.strip_chars(),
         pl.col("Asset Class").str.strip_chars(),
-        pl.col("Weight (%)")
+        pl.col(weight_column)
+        .alias("Weight (%)")
         .str.replace_all(",", "")
         .str.replace_all("%", "")
-        .str.strip_chars()
-        .cast(pl.Float64, strict=False),
+        .str.strip_chars(),
     ).filter(pl.col("Asset Class").str.to_uppercase() == "EQUITY")
+    # iShares prints "-" for holdings without a weight (unlisted stock,
+    # warrants); they are dropped, any other non-number still rejects.
+    unweighted = table["Weight (%)"] == "-"
+    for ticker in table.filter(unweighted)["Ticker"]:
+        logger.warning("ivv_holding_without_weight", ticker=ticker)
+    table = table.filter(~unweighted).with_columns(
+        pl.col("Weight (%)").cast(pl.Float64, strict=False)
+    )
 
     if table.is_empty():
         raise ValueError("IVV holdings contains no Equity rows")

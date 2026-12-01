@@ -27,6 +27,7 @@ from src.data_pipeline.contracts.ingestion import (
     UniverseMember,
 )
 from src.data_pipeline.pipelines.sec_state import (
+    ManifestLedger,
     classify_membership,
     load_manifest,
     load_usable_runs,
@@ -39,6 +40,7 @@ from src.data_pipeline.quality.sec_bronze import (
     validate_universe,
 )
 from src.data_pipeline.storage.bronze import (
+    FileHashCache,
     atomic_write_bytes,
     atomic_write_json,
     atomic_write_jsonl,
@@ -90,6 +92,8 @@ class _RunContext:
     run_id: str
     started_at: datetime
     started_clock: float
+    # Shared by the company syncs and the final manifest check.
+    hashes: FileHashCache = field(default_factory=FileHashCache)
 
     @property
     def source_root(self) -> Path:
@@ -215,7 +219,7 @@ def _sync_companies(
     request = context.request
     prior_runs = load_usable_runs(context.runs_dir, request.company_limit)
     plans, exited_ciks = classify_membership(members, prior_runs)
-    manifest = load_manifest(context.manifest_path)
+    manifest = ManifestLedger(load_manifest(context.manifest_path))
     sync_context = SecSyncContext(
         request=request,
         downloader=context.sources.downloader_factory(
@@ -227,13 +231,14 @@ def _sync_companies(
         data_dir=context.data_dir,
         manifest_path=context.manifest_path,
         run_id=context.run_id,
+        hashes=context.hashes,
     )
     for plan in plans:
         sync_from = plan.sync_from or _years_before(
             request.as_of_date, request.lookback_years
         )
         with log_context(cik=plan.cik), timed_operation("company.sync"):
-            result, company_bytes, manifest = sync_company(
+            result, company_bytes = sync_company(
                 plan=plan,
                 sync_from=sync_from,
                 context=sync_context,
@@ -250,7 +255,7 @@ def _sync_companies(
                 sync_to=request.as_of_date,
             )
         )
-    return manifest
+    return tuple(manifest.entries)
 
 
 def _checked_run_record(
@@ -263,7 +268,7 @@ def _checked_run_record(
     run = _run_record(context, progress, "partial" if total_failed else "completed")
     with timed_operation("quality.check"):
         validate_nonempty_files(snapshot.files)
-        validate_manifest(manifest, context.data_dir)
+        validate_manifest(manifest, context.data_dir, context.hashes)
         run = run.model_copy(
             update={
                 "finished_at": datetime.now(UTC),

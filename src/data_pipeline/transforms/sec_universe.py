@@ -70,36 +70,23 @@ def build_sec_universe(
         pl.col("Weight (%)").alias("weight_pct"),
     ).to_dicts()
 
-    companies: dict[str, dict[str, object]] = {}
+    # Per CIK: first row's name; ticker weights summed in row order. The
+    # company weight sums tickers in first-seen order (float order matters).
+    company_names: dict[str, str] = {}
+    ticker_weights: dict[str, dict[str, float]] = {}
     for row in rows:
         cik = str(row["cik"])
         ticker = str(row["ticker"])
-        weight = float(row["weight_pct"])
-        company = companies.setdefault(
-            cik,
-            {
-                "company_name": str(row["company_name"]),
-                "weights": {},
-            },
-        )
-        weights = company["weights"]
-        assert isinstance(weights, dict)
-        weights[ticker] = float(weights.get(ticker, 0.0)) + weight
+        company_names.setdefault(cik, str(row["company_name"]))
+        weights = ticker_weights.setdefault(cik, {})
+        weights[ticker] = weights.get(ticker, 0.0) + float(row["weight_pct"])
 
     ranked: list[tuple[str, str, str, tuple[str, ...], float]] = []
-    for cik, company in companies.items():
-        weights = company["weights"]
-        assert isinstance(weights, dict)
-        aliases = tuple(sorted(str(ticker) for ticker in weights))
-        primary = min(aliases, key=lambda ticker: (-float(weights[ticker]), ticker))
+    for cik, weights in ticker_weights.items():
+        aliases = tuple(sorted(weights))
+        primary = min(aliases, key=lambda ticker: (-weights[ticker], ticker))
         ranked.append(
-            (
-                cik,
-                str(company["company_name"]),
-                primary,
-                aliases,
-                sum(float(weight) for weight in weights.values()),
-            )
+            (cik, company_names[cik], primary, aliases, sum(weights.values()))
         )
 
     ranked.sort(key=lambda item: (-item[4], item[0]))

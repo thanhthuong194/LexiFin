@@ -7,7 +7,7 @@ from src.data_pipeline.contracts.ingestion import (
     IngestionRunRecord,
     UniverseMember,
 )
-from src.data_pipeline.storage.bronze import resolve_relative_path, sha256_file
+from src.data_pipeline.storage.bronze import FileHashCache, resolve_relative_path
 
 
 def validate_universe(
@@ -40,6 +40,7 @@ def validate_nonempty_files(paths: tuple[Path, ...]) -> None:
 def manifest_entry_is_complete(
     entry: FilingManifestEntry,
     data_dir: Path,
+    hashes: FileHashCache,
 ) -> bool:
     """Return whether every success artifact still matches disk."""
 
@@ -50,7 +51,7 @@ def manifest_entry_is_complete(
             path = resolve_relative_path(artifact.relative_path, data_dir)
             if not path.is_file() or path.stat().st_size != artifact.size_bytes:
                 return False
-            if artifact.size_bytes == 0 or sha256_file(path) != artifact.sha256:
+            if artifact.size_bytes == 0 or hashes.sha256(path) != artifact.sha256:
                 return False
     except (OSError, ValueError):
         return False
@@ -60,6 +61,7 @@ def manifest_entry_is_complete(
 def validate_manifest(
     entries: tuple[FilingManifestEntry, ...],
     data_dir: Path,
+    hashes: FileHashCache,
 ) -> None:
     """Validate successful artifacts and reject duplicate entries within a run."""
 
@@ -70,7 +72,7 @@ def validate_manifest(
             raise ValueError(f"Duplicate filing manifest entry: {key}")
         seen.add(key)
         if entry.status == "success" and not manifest_entry_is_complete(
-            entry, data_dir
+            entry, data_dir, hashes
         ):
             raise ValueError(f"Invalid success artifacts for {entry.filing_id}")
 

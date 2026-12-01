@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -13,7 +14,6 @@ from src.data_pipeline.contracts.ingestion import (
     MembershipStatus,
     UniverseMember,
 )
-from src.data_pipeline.quality.sec_bronze import manifest_entry_is_complete
 from src.data_pipeline.storage.bronze import read_jsonl
 
 
@@ -30,6 +30,38 @@ def load_manifest(path: Path) -> tuple[FilingManifestEntry, ...]:
     """Load and validate the append-only SEC filing manifest."""
 
     return tuple(FilingManifestEntry.model_validate(row) for row in read_jsonl(path))
+
+
+class ManifestLedger:
+    """The filing manifest in file order, indexed by company form."""
+
+    def __init__(self, entries: Iterable[FilingManifestEntry]) -> None:
+        self.entries: list[FilingManifestEntry] = []
+        self._by_form: dict[tuple[str, str], list[FilingManifestEntry]] = {}
+        self._latest_success: dict[tuple[str, str, str], FilingManifestEntry] = {}
+        self.extend(entries)
+
+    def extend(self, entries: Iterable[FilingManifestEntry]) -> None:
+        """Append entries, as they are appended to the manifest file."""
+
+        for entry in entries:
+            self.entries.append(entry)
+            self._by_form.setdefault((entry.cik, entry.form), []).append(entry)
+            if entry.status == "success":
+                key = (entry.cik, entry.form, entry.accession_number)
+                self._latest_success[key] = entry
+
+    def form_entries(self, cik: str, form: str) -> tuple[FilingManifestEntry, ...]:
+        """Entries of one company form, in manifest order."""
+
+        return tuple(self._by_form.get((cik, form), ()))
+
+    def latest_success(
+        self, cik: str, form: str, accession: str
+    ) -> FilingManifestEntry | None:
+        """The last success entry of one accession, if any."""
+
+        return self._latest_success.get((cik, form, accession))
 
 
 def load_usable_runs(
@@ -104,21 +136,3 @@ def classify_membership(
 
     exited = tuple(sorted(previous_active - current_ciks))
     return tuple(plans), exited
-
-
-def complete_success_accessions(
-    entries: tuple[FilingManifestEntry, ...],
-    *,
-    data_dir: Path,
-    cik: str,
-    form: str,
-) -> set[str]:
-    """Return globally reusable accessions with intact manifest artifacts."""
-
-    return {
-        entry.accession_number
-        for entry in entries
-        if entry.cik == cik
-        and entry.form == form
-        and manifest_entry_is_complete(entry, data_dir)
-    }

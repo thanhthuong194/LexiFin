@@ -30,6 +30,55 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+# Covers coarse file timestamps (kernel tick; FAT mtime has 2 s steps).
+_TIMESTAMP_MARGIN_NS = 2_000_000_000
+
+
+class FileHashCache:
+    """Per-run memo of `sha256_file`, valid while a file's stat is unchanged.
+
+    A hit needs the same device, inode, size, mtime and ctime; `touch` cannot
+    reset ctime (except on FAT/exFAT, which store none), so a rewrite with
+    restored mtime is still rehashed. Residual limit: an outside same-size
+    rewrite within the timestamp tick of a hash.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[Path, tuple[tuple[int, ...], str]] = {}
+
+    def sha256(self, path: Path) -> str:
+        """Return the file's SHA-256, hashing only when its stat changed."""
+
+        info = path.stat()
+        key = (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+        cached = self._entries.get(path)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        digest = sha256_file(path)
+        self._entries[path] = (key, digest)
+        return digest
+
+    def forget_changed_since(self, started_ns: int) -> None:
+        """Drop entries a write after `started_ns` could share a stat with.
+
+        Call after an in-run writer (the downloader) finishes: an entry whose
+        ctime is safely older than its start is changed by any later write.
+        """
+
+        cutoff = started_ns - _TIMESTAMP_MARGIN_NS
+        self._entries = {
+            path: entry
+            for path, entry in self._entries.items()
+            if entry[0][-1] < cutoff  # ctime
+        }
+
+
 def relative_to_root(path: Path, root: Path) -> str:
     """Return a POSIX relative path and reject paths outside root."""
 
@@ -203,6 +252,7 @@ def artifact_for_path(
     role: Literal["full_submission", "primary_document"],
     path: Path,
     data_dir: Path,
+    hashes: FileHashCache,
 ) -> RawArtifact:
     """Create verified artifact metadata for a file under data_dir."""
 
@@ -211,6 +261,6 @@ def artifact_for_path(
     return RawArtifact(
         role=role,
         relative_path=relative_to_root(path, data_dir),
-        sha256=sha256_file(path),
+        sha256=hashes.sha256(path),
         size_bytes=path.stat().st_size,
     )
