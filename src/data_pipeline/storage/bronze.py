@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -12,6 +13,9 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from src.data_pipeline.contracts.ingestion import RawArtifact
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 def sha256_bytes(contents: bytes) -> str:
@@ -211,41 +215,115 @@ def atomic_write_jsonl(path: Path, values: Iterable[BaseModel]) -> None:
     atomic_write_text(path, "".join(f"{line}\n" for line in lines))
 
 
-def append_jsonl(path: Path, value: BaseModel) -> None:
-    """Append and fsync one JSONL model record."""
+def _jsonl_line(value: BaseModel) -> bytes:
+    line = json.dumps(value.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
+    return f"{line}\n".encode()
 
+
+def append_jsonl_many(path: Path, values: Iterable[BaseModel]) -> None:
+    """Append and fsync JSONL model records with one open and one fsync.
+
+    Writes the same bytes as `append_jsonl` per value. When the file does not
+    end with a newline (a write torn by a crash), a newline goes first, so the
+    fragment stays on its own line (`read_jsonl` skips it) and is never
+    rewritten.
+    """
+
+    payload = b"".join(_jsonl_line(value) for value in values)
+    if not payload:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(
-        value.model_dump(mode="json"),
-        ensure_ascii=False,
-        sort_keys=True,
-    )
-    with path.open("a", encoding="utf-8") as file_handle:
-        file_handle.write(f"{line}\n")
+    with path.open("a+b") as file_handle:
+        if file_handle.seek(0, os.SEEK_END) > 0:
+            file_handle.seek(-1, os.SEEK_END)
+            if file_handle.read(1) != b"\n":
+                payload = b"\n" + payload
+        file_handle.write(payload)
         file_handle.flush()
         os.fsync(file_handle.fileno())
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read JSONL objects, returning an empty list when absent."""
+def append_jsonl(path: Path, value: BaseModel) -> None:
+    """Append and fsync one JSONL model record (see `append_jsonl_many`)."""
 
-    if not path.exists():
-        return []
-    records: list[dict[str, Any]] = []
-    with path.open(encoding="utf-8") as file_handle:
-        for line_number, line in enumerate(file_handle, start=1):
-            if not line.strip():
-                continue
+    append_jsonl_many(path, (value,))
+
+
+# Endings tried on a JSON fragment: close an open string (plain, after a
+# backslash, inside a \uXXXX escape), then finish a cut number or literal.
+_STRING_ENDINGS = ("", '"', 'n"', '0"', '00"', '000"', '0000"')
+_TOKEN_ENDINGS = ("", "0", "rue", "ue", "e", "alse", "lse", "se", "ull", "ll", "l")
+
+
+def _is_torn_json_object(raw: bytes) -> bool:
+    """Whether `raw` is a JSON object cut short, as a crash mid-write leaves it.
+
+    Once its last token is finished, a cut-short object fails to parse only
+    at the very end (more input expected); any other invalid text fails
+    earlier.
+    """
+
+    # A cut inside a multi-byte character leaves an incomplete sequence;
+    # the incremental decoder holds it back instead of failing.
+    try:
+        text = codecs.getincrementaldecoder("utf-8")().decode(
+            raw.rstrip(b"\r\n"), final=False
+        )
+    except UnicodeDecodeError:
+        return False
+    if not text.lstrip().startswith("{"):
+        return False
+    for string_end in _STRING_ENDINGS:
+        for token_end in _TOKEN_ENDINGS:
+            candidate = text + string_end + token_end
             try:
-                value = json.loads(line)
+                json.loads(candidate)
             except json.JSONDecodeError as error:
+                if error.pos < len(candidate):
+                    continue
+            return True
+    return False
+
+
+def iter_jsonl_lines(path: Path) -> Iterator[tuple[bytes, dict[str, Any]]]:
+    """Each JSONL object with its raw line (bytes, newline kept), in file order.
+
+    Blank lines are skipped. A line holding a JSON object cut short (a write
+    torn by a crash, kept on its own line by `append_jsonl`) is skipped with a
+    warning; any other invalid line raises. A missing file raises.
+    """
+
+    with path.open("rb") as file_handle:
+        for line_number, raw in enumerate(file_handle, start=1):
+            try:
+                line = raw.decode("utf-8")
+                if not line.strip():
+                    continue
+                value = json.loads(line)
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                if _is_torn_json_object(raw):
+                    logger.warning(
+                        "jsonl_torn_line_skipped",
+                        path=str(path),
+                        line_number=line_number,
+                        size_bytes=len(raw),
+                        terminated=raw.endswith(b"\n"),
+                    )
+                    continue
                 raise ValueError(f"Invalid JSONL at {path}:{line_number}") from error
             if not isinstance(value, dict):
                 # Malformed file content, not a caller type error; callers
                 # handle ValueError for every kind of invalid JSONL.
                 raise ValueError(f"Expected JSON object at {path}:{line_number}")  # noqa: TRY004
-            records.append(value)
-    return records
+            yield raw, value
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    """Read JSONL objects (see `iter_jsonl_lines`), empty when the file is absent."""
+
+    if not path.exists():
+        return []
+    return [record for _, record in iter_jsonl_lines(path)]
 
 
 def artifact_for_path(

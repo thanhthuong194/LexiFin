@@ -10,6 +10,8 @@ import pytest
 from src.data_pipeline.connectors.sec_filings.ishares import (
     IVV_HOLDINGS_URL,
     IVV_LATEST_HOLDINGS_URL,
+    MAX_UNWEIGHTED_EQUITY_ROWS,
+    MAX_UNWEIGHTED_EQUITY_SHARE,
     download_ivv_holdings,
     parse_ivv_holdings,
 )
@@ -179,6 +181,41 @@ def test_drops_equity_rows_without_weight() -> None:
 
     with pytest.raises(ValueError, match="no Equity"):
         parse_ivv_holdings(_new_csv(_equity("HOLX", "HOLOGIC INC", "-", "-")))
+
+
+def _unweighted_csv(weighted: int, unweighted: int) -> bytes:
+    rows = [_equity(f"W{index}", "WEIGHTED", "-", "0.10") for index in range(weighted)]
+    rows += [
+        _equity(f"U{index}", "UNWEIGHTED", "-", "-") for index in range(unweighted)
+    ]
+    return _new_csv(*rows)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("weighted", "unweighted", "accepted"),
+    [
+        # Below 500 Equity rows the floor of 10 rows applies.
+        (10, 10, True),
+        (10, 11, False),
+        (490, 10, True),
+        (489, 11, False),
+        # From 500 rows on, 2% of the Equity rows (dropped ones included).
+        (980, 20, True),
+        (979, 21, False),
+    ],
+)
+def test_caps_equity_rows_without_weight(
+    weighted: int, unweighted: int, accepted: bool
+) -> None:
+    raw = _unweighted_csv(weighted, unweighted)
+    assert MAX_UNWEIGHTED_EQUITY_ROWS == 10
+    assert MAX_UNWEIGHTED_EQUITY_SHARE == 0.02
+    if accepted:
+        assert parse_ivv_holdings(raw).rows.height == weighted
+    else:
+        with pytest.raises(ValueError, match=f"{unweighted} of .* without weight"):
+            parse_ivv_holdings(raw)
 
 
 @pytest.mark.unit

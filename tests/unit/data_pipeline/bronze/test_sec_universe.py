@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Any
 
 import polars as pl
 import pytest
 
 from src.data_pipeline.connectors.sec_filings.sec_edgar import parse_company_tickers
+from src.data_pipeline.transforms import sec_universe
 from src.data_pipeline.transforms.sec_universe import (
+    UniverseBuildResult,
     build_sec_universe,
     normalize_ticker,
 )
@@ -19,7 +22,7 @@ def test_normalizes_maps_groups_and_ranks_unique_companies() -> None:
             "Ticker": ["goog", "GOOGL", "BRK.B", "AAA", "MISSING"],
             "Name": ["Alphabet C", "Alphabet A", "Berkshire", "Alpha", "Missing"],
             "Asset Class": ["Equity"] * 5,
-            "Weight (%)": [1.0, 1.5, 2.5, 2.5, 50.0],
+            "Weight (%)": [1.0, 1.5, 2.5, 2.5, 0.04],
         }
     )
     mapping = parse_company_tickers(
@@ -116,7 +119,7 @@ def test_weight_sums_keep_row_and_first_seen_ticker_order() -> None:
             "Ticker": [*tickers, "NOPE"],
             "Name": ["x"] * 10,
             "Asset Class": ["Equity"] * 10,
-            "Weight (%)": [*weights, 9.0],
+            "Weight (%)": [*weights, 0.04],
         }
     )
     ciks = {
@@ -171,3 +174,159 @@ def test_weight_sums_keep_row_and_first_seen_ticker_order() -> None:
     assert by_cik["0000000004"].ticker_aliases == ("AAA", "ZZZ")
     assert by_cik["0000000004"].company_name == "Two Z"
     assert result.unmapped_tickers == ("NOPE",)
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str, dict[str, Any]]] = []
+
+    def warning(self, event: str, **kwargs: Any) -> None:
+        self.events.append(("warning", event, kwargs))
+
+    def info(self, event: str, **kwargs: Any) -> None:
+        self.events.append(("info", event, kwargs))
+
+
+@pytest.fixture
+def log(monkeypatch: pytest.MonkeyPatch) -> _Recorder:
+    recorder = _Recorder()
+    monkeypatch.setattr(sec_universe, "logger", recorder)
+    return recorder
+
+
+def _universe(
+    weights: dict[str, float], company_limit: int, ciks: dict[str, str] | None = None
+) -> UniverseBuildResult:
+    holdings = pl.DataFrame(
+        {
+            "Ticker": list(weights),
+            "Name": list(weights),
+            "Asset Class": ["Equity"] * len(weights),
+            "Weight (%)": list(weights.values()),
+        }
+    )
+    ciks = ciks or {"AAA": "1", "BBB": "2", "CCC": "3"}
+    mapping = pl.DataFrame(
+        {
+            "ticker": list(ciks),
+            "company_name": list(ciks),
+            "cik": [cik.zfill(10) for cik in ciks.values()],
+        }
+    )
+    return build_sec_universe(
+        holdings,
+        mapping,
+        snapshot_id="snapshot",
+        holdings_as_of_date=date(2026, 1, 1),
+        company_limit=company_limit,
+    )
+
+
+@pytest.mark.unit
+def test_heavy_unmapped_ticker_inside_the_cut_rejects(log: _Recorder) -> None:
+    weights = {"AAA": 5.0, "BBB": 3.0, "CCC": 1.0, "ZZZ": 4.0, "YYY": 0.5}
+    with pytest.raises(ValueError, match=r"top 2 with weight >= 0\.05%: ZZZ \(4\.0%\)"):
+        _universe(weights, 2)
+    # Below the cut (CCC ranks 3rd at 1.0) it is only logged.
+    assert _universe({**weights, "ZZZ": 0.9}, 2).unmapped_tickers == ("YYY", "ZZZ")
+
+
+@pytest.mark.unit
+def test_tie_with_last_member_counts_as_inside_the_cut(log: _Recorder) -> None:
+    with pytest.raises(ValueError, match="ZZZ"):
+        _universe({"AAA": 5.0, "BBB": 3.0, "ZZZ": 3.0}, 2)
+
+
+@pytest.mark.unit
+def test_light_unmapped_ticker_inside_the_cut_is_logged(log: _Recorder) -> None:
+    limit = sec_universe.UNMAPPED_WEIGHT_LIMIT_PCT
+    assert limit == 0.05
+    weights = {"AAA": 0.06, "BBB": 0.03, "CCC": 0.02, "ZZZ": 0.04, "YYY": 0.01}
+
+    result = _universe(weights, 2)
+
+    assert [m.primary_ticker for m in result.members] == ["AAA", "BBB"]
+    (event,) = [e for e in log.events if e[1] == "universe_unmapped_weight"]
+    assert event[0] == "info"
+    assert event[2]["unmapped_in_cut_weight_pct"] == 0.04
+    assert event[2]["unmapped_in_cut_share_pct"] == pytest.approx(100 * 0.04 / 0.13)
+    assert event[2]["unmapped_in_cut_tickers"] == ["ZZZ"]
+    assert event[2]["unmapped_weight_pct"] == pytest.approx(0.05)
+
+
+@pytest.mark.unit
+def test_unmapped_weight_sums_rows_of_one_ticker(log: _Recorder) -> None:
+    holdings = {"AAA": 5.0, "BBB": 3.0, "CCC": 1.0}
+    frame = pl.DataFrame(
+        {
+            "Ticker": [*holdings, "zzz", "ZZZ"],
+            "Name": ["x"] * 5,
+            "Asset Class": ["Equity"] * 5,
+            "Weight (%)": [*holdings.values(), 0.03, 0.03],
+        }
+    )
+    mapping = pl.DataFrame(
+        {"ticker": ["AAA", "BBB"], "company_name": ["A", "B"], "cik": ["1", "2"]}
+    )
+    # 0.06 total would still rank below BBB: only logged.
+    result = build_sec_universe(
+        frame,
+        mapping,
+        snapshot_id="s",
+        holdings_as_of_date=date(2026, 1, 1),
+        company_limit=2,
+    )
+    assert result.unmapped_tickers == ("CCC", "ZZZ")
+    (event,) = [e for e in log.events if e[1] == "universe_unmapped_weight"]
+    assert event[2]["unmapped_weight_pct"] == pytest.approx(1.06)
+    assert event[2]["unmapped_in_cut_weight_pct"] == 0.0
+
+
+@pytest.mark.unit
+def test_duplicate_sec_tickers_warn_and_first_row_wins(log: _Recorder) -> None:
+    ciks = {"AAA": "1", "BBB": "2"}
+    holdings = pl.DataFrame(
+        {
+            "Ticker": ["AAA", "BBB", "BRK.B"],
+            "Name": ["x"] * 3,
+            "Asset Class": ["Equity"] * 3,
+            "Weight (%)": [5.0, 3.0, 1.0],
+        }
+    )
+    mapping = pl.DataFrame(
+        {
+            "ticker": [*ciks, "BRK-B", "BRK.B", "AAA"],
+            "company_name": ["A", "B", "Berk", "Berk", "Other"],
+            "cik": ["1", "2", "9", "9", "7"],
+        }
+    )
+
+    result = build_sec_universe(
+        holdings,
+        mapping,
+        snapshot_id="s",
+        holdings_as_of_date=date(2026, 1, 1),
+        company_limit=3,
+    )
+
+    assert [(m.cik, m.company_name) for m in result.members] == [
+        ("1", "A"),
+        ("2", "B"),
+        ("9", "Berk"),
+    ]
+    warnings = [e[1:] for e in log.events if e[0] == "warning"]
+    assert warnings == [
+        (
+            "sec_ticker_mapping_duplicate",
+            {"ticker": "AAA", "ciks": ["1", "7"], "conflicting": True, "kept_cik": "1"},
+        ),
+        (
+            "sec_ticker_mapping_duplicate",
+            {
+                "ticker": "BRK-B",
+                "ciks": ["9", "9"],
+                "conflicting": False,
+                "kept_cik": "9",
+            },
+        ),
+    ]

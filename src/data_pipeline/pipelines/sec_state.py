@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from src.data_pipeline.contracts.ingestion import (
     FilingManifestEntry,
@@ -15,6 +15,16 @@ from src.data_pipeline.contracts.ingestion import (
     UniverseMember,
 )
 from src.data_pipeline.storage.bronze import read_jsonl
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
+_COMPANY_LIMIT = TypeAdapter(int)
+
+# A company with a previous clean sync is listed again from this many days
+# before that sync's end: a downloader that returned nothing (throttled, error
+# swallowed by the library) must not leave that window marked synced forever.
+# Complete manifest filings in the overlap are skipped, not downloaded again.
+OVERLAP_DAYS = 120
 
 
 @dataclass(frozen=True)
@@ -23,11 +33,14 @@ class CompanySyncPlan:
 
     cik: str
     membership: MembershipStatus
-    sync_from: date | None
+    sync_from: date | None  # None: no clean sync yet, use the full lookback
 
 
 def load_manifest(path: Path) -> tuple[FilingManifestEntry, ...]:
-    """Load and validate the append-only SEC filing manifest."""
+    """Load and validate the append-only SEC filing manifest.
+
+    Never rewritten: it decides which filings are downloaded again.
+    """
 
     return tuple(FilingManifestEntry.model_validate(row) for row in read_jsonl(path))
 
@@ -64,20 +77,56 @@ class ManifestLedger:
         return self._latest_success.get((cik, form, accession))
 
 
+def _run_company_limit(payload: object) -> int | None:
+    """`request.company_limit` as the run contract would read it, else None."""
+
+    request = payload.get("request") if isinstance(payload, dict) else None
+    if not isinstance(request, dict):
+        return None
+    try:
+        return _COMPANY_LIMIT.validate_python(request.get("company_limit"))
+    except ValidationError:
+        return None
+
+
 def load_usable_runs(
     runs_dir: Path, company_limit: int
 ) -> tuple[IngestionRunRecord, ...]:
-    """Load completed or partial SEC runs for one universe size."""
+    """Load completed or partial SEC runs for one universe size.
 
-    runs: list[IngestionRunRecord] = []
+    Run files are incremental state, so a bad one must not be silently
+    ignored when it could change this size's sync plan.
+
+    Only files of this `company_limit` are validated: an invalid one raises.
+    An invalid file of another size is skipped with a warning. A file whose
+    size cannot be read (bad JSON, no `request.company_limit`) may be this
+    size, so it raises too.
+    """
+
     if not runs_dir.exists():
         return ()
+    runs: list[IngestionRunRecord] = []
     for path in sorted(runs_dir.glob("run_*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            run = IngestionRunRecord.model_validate(payload)
-        except (OSError, json.JSONDecodeError, ValidationError) as error:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError(f"Invalid SEC run metadata: {path}") from error
+        run_limit = _run_company_limit(payload)
+        if run_limit is None:
+            raise ValueError(f"Invalid SEC run metadata: {path}")
+        try:
+            run = IngestionRunRecord.model_validate(payload)
+        except ValidationError as error:
+            if run_limit == company_limit:
+                raise ValueError(f"Invalid SEC run metadata: {path}") from error
+            logger.warning(
+                "sec_run_metadata_invalid_skipped",
+                path=str(path),
+                run_company_limit=run_limit,
+                company_limit=company_limit,
+                errors=error.error_count(),
+            )
+            continue
         if (
             run.request.company_limit == company_limit
             and run.status in {"completed", "partial"}
@@ -106,17 +155,34 @@ def _last_successful_sync(
     return None
 
 
+def _overlapped_sync_from(last_sync_to: date, lookback_start: date | None) -> date:
+    """`last_sync_to - OVERLAP_DAYS`, not before `lookback_start`.
+
+    The overlap never reaches past the lookback a new company gets; a gap
+    since `last_sync_to` that is itself older is still filled, as before.
+    """
+
+    start = last_sync_to - timedelta(days=OVERLAP_DAYS)
+    if lookback_start is not None:
+        start = max(start, min(lookback_start, last_sync_to))
+    return start
+
+
 def classify_membership(
     members: tuple[UniverseMember, ...],
     prior_runs: tuple[IngestionRunRecord, ...],
+    *,
+    lookback_start: date | None = None,
 ) -> tuple[tuple[CompanySyncPlan, ...], tuple[str, ...]]:
-    """Classify current members and companies that just exited the universe."""
+    """Classify current members and companies that just exited the universe.
+
+    `sync_from` of a company with a previous clean sync starts `OVERLAP_DAYS`
+    before that sync's end, clamped to `lookback_start` (None: no clamp).
+    """
 
     current_ciks = {member.cik for member in members}
     previous_active = _active_ciks(prior_runs[-1]) if prior_runs else set()
-    ever_active = (
-        set().union(*(_active_ciks(run) for run in prior_runs)) if prior_runs else set()
-    )
+    ever_active = set().union(*(_active_ciks(run) for run in prior_runs))
 
     plans: list[CompanySyncPlan] = []
     for member in members:
@@ -126,11 +192,16 @@ def classify_membership(
             membership = "reentered"
         else:
             membership = "new"
+        last_sync_to = _last_successful_sync(member.cik, prior_runs)
         plans.append(
             CompanySyncPlan(
                 cik=member.cik,
                 membership=membership,
-                sync_from=_last_successful_sync(member.cik, prior_runs),
+                sync_from=(
+                    None
+                    if last_sync_to is None
+                    else _overlapped_sync_from(last_sync_to, lookback_start)
+                ),
             )
         )
 

@@ -5,12 +5,18 @@ import os
 import sys
 import time
 from datetime import date
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from scripts import ingest_sec_edgar as ingest_script
 from scripts.ingest_sec_edgar import REPOSITORY_ROOT, parse_args
+from src.data_pipeline.connectors.sec_filings.sec_download_worker import (
+    DeadlineDownloader,
+)
 from src.data_pipeline.contracts.ingestion import (
     FilingManifestEntry,
     IngestionRequest,
@@ -120,7 +126,7 @@ def test_bronze_layout_manifest_checksums_and_idempotent_recovery(
 
     rerun = _run(tmp_path, holdings, date(2026, 1, 31))
     assert rerun.downloaded == 0
-    assert rerun.skipped == 0
+    assert rerun.skipped == 6  # the overlap lists the complete filings again
     assert len(load_manifest(manifest_path)) == 6
 
     damaged_entry = load_manifest(manifest_path)[0]
@@ -225,9 +231,10 @@ def test_same_size_corruption_with_restored_mtime_is_recovered_next_run(
     rerun = _run(tmp_path, HOLDINGS, date(2026, 1, 31))
 
     # Same as before the hash cache: the entry no longer matches disk, so
-    # the accession is downloaded again and recovered under its old entry.
+    # the accession is downloaded again and recovered under its old entry;
+    # the other five are complete and in the overlap, so skipped.
     assert rerun.status == "completed"
-    assert (rerun.downloaded, rerun.skipped, rerun.failed) == (1, 0, 0)
+    assert (rerun.downloaded, rerun.skipped, rerun.failed) == (1, 5, 0)
     assert target.read_bytes() == original
     assert load_manifest(manifest_path) == first_manifest
     assert all(
@@ -414,6 +421,104 @@ def test_membership_new_unchanged_exited_and_reentered(tmp_path: Path) -> None:
     }
 
 
+LISTED_10K = {"000001": date(2026, 1, 15), "000002": date(2026, 3, 10)}
+
+
+class ListingDownloader:
+    """Serves `LISTED_10K` filings in range, or nothing while `silent`."""
+
+    def __init__(self, root: Path, *, silent: bool, today: date) -> None:
+        self.root = root
+        self.silent = silent
+        self.today = today  # filings after this date do not exist yet
+        self.written: list[str] = []
+
+    def get(
+        self,
+        form: str,
+        ticker_or_cik: str,
+        *,
+        after: date,
+        before: date,
+        accession_numbers_to_skip: set[str],
+        **_kwargs: Any,
+    ) -> int:
+        if self.silent or form != "10-K":
+            return 0
+        written = 0
+        for suffix, filing_date in LISTED_10K.items():
+            accession = f"{ticker_or_cik[-4:]}-10K-{suffix}"
+            if (
+                filing_date > self.today
+                or not after <= filing_date <= before
+                or accession in accession_numbers_to_skip
+            ):
+                continue
+            folder = self.root / "sec-edgar-filings" / ticker_or_cik / form / accession
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "full-submission.txt").write_bytes(
+                f"<SEC-HEADER>\n<FILING-DATE>{filing_date:%Y%m%d}\n".encode()
+            )
+            (folder / "primary-document.html").write_bytes(b"<html>filing</html>")
+            self.written.append(accession)
+            written += 1
+        return written
+
+
+def _listing_run(
+    data_dir: Path, as_of: date, *, silent: bool
+) -> tuple[IngestionRunRecord, ListingDownloader]:
+    downloaders: list[ListingDownloader] = []
+
+    def factory(_company: str, _email: str, root: Path) -> ListingDownloader:
+        downloaders.append(ListingDownloader(root, silent=silent, today=as_of))
+        return downloaders[-1]
+
+    run = run_sec_edgar(
+        IngestionRequest(company_limit=2, as_of_date=as_of, lookback_years=5),
+        data_dir,
+        "LexiFin",
+        "test@example.com",
+        sources=SourceAdapters(
+            ivv_fetcher=lambda: HOLDINGS,
+            ticker_fetcher=lambda _company, _email: TICKERS,
+            downloader_factory=factory,
+        ),
+    )
+    return run, downloaders[0]
+
+
+@pytest.mark.integration
+def test_overlap_recovers_filings_a_silent_downloader_missed(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "bronze/sec_filings/_metadata/filing_manifest.jsonl"
+    first, _ = _listing_run(tmp_path, date(2026, 1, 31), silent=False)
+    # Filing 000002 (2026-03-10) is out by now, but the downloader returns
+    # nothing: the run still ends clean, with sync_to 2026-03-31.
+    silent, _ = _listing_run(tmp_path, date(2026, 3, 31), silent=True)
+    after_silent = load_manifest(manifest_path)
+    healthy, downloader = _listing_run(tmp_path, date(2026, 4, 30), silent=False)
+
+    assert [c.membership for c in first.companies] == ["new", "new"]
+    assert [c.sync_from for c in first.companies] == [date(2021, 1, 31)] * 2
+    assert (first.downloaded, first.skipped) == (2, 0)
+    assert silent.status == "completed"
+    assert (silent.downloaded, silent.skipped, silent.failed) == (0, 2, 0)
+    assert [c.sync_from for c in silent.companies] == [date(2025, 10, 3)] * 2
+
+    # Without the overlap the window would start at 2026-03-31 and miss it.
+    assert [c.sync_from for c in healthy.companies] == [date(2025, 12, 1)] * 2
+    assert (healthy.downloaded, healthy.skipped, healthy.failed) == (2, 2, 0)
+    assert downloader.written == ["0001-10K-000002", "0002-10K-000002"]
+    manifest = load_manifest(manifest_path)
+    assert manifest[: len(after_silent)] == after_silent
+    assert sorted(entry.filing_id for entry in manifest) == [
+        f"{cik}:10-K:{cik[-4:]}-10K-{suffix}"
+        for cik in ("0000000001", "0000000002")
+        for suffix in ("000001", "000002")
+    ]
+    validate_manifest(manifest, tmp_path, FileHashCache())
+
+
 @pytest.mark.integration
 def test_cli_default_data_dir_is_repository_relative(
     monkeypatch: pytest.MonkeyPatch,
@@ -421,3 +526,79 @@ def test_cli_default_data_dir_is_repository_relative(
     monkeypatch.setattr(sys, "argv", ["ingest_sec_edgar.py"])
     args = parse_args()
     assert args.data_dir == REPOSITORY_ROOT / "data"
+
+
+class HangingDownloader(FakeDownloader):
+    """Hangs on CIK 1's 8-K, then writes a filing; runs in a spawned worker."""
+
+    def get(self, form: str, ticker_or_cik: str, **kwargs: Any) -> int:
+        if (ticker_or_cik, form) == ("0000000001", "8-K"):
+            time.sleep(3.0)
+        return super().get(form, ticker_or_cik, **kwargs)
+
+
+@pytest.mark.integration
+def test_download_past_its_deadline_fails_the_company_and_writes_nothing_after(
+    tmp_path: Path,
+) -> None:
+    run = run_sec_edgar(
+        IngestionRequest(
+            company_limit=2, as_of_date=date(2026, 1, 31), lookback_years=5
+        ),
+        tmp_path,
+        "LexiFin",
+        "test@example.com",
+        sources=SourceAdapters(
+            ivv_fetcher=lambda: HOLDINGS,
+            ticker_fetcher=lambda _company, _email: TICKERS,
+            downloader_factory=lambda _company, _email, root: DeadlineDownloader(
+                partial(HangingDownloader, root), root, timeout_seconds=1.0
+            ),
+        ),
+    )
+
+    assert run.status == "partial"
+    assert [(c.cik, c.downloaded, c.failed) for c in run.companies] == [
+        ("0000000001", 2, 1),
+        ("0000000002", 3, 0),
+    ]
+    source_root = tmp_path / "bronze" / "sec_filings"
+    manifest = load_manifest(source_root / "_metadata" / "filing_manifest.jsonl")
+    assert sorted(entry.filing_id for entry in manifest) == [
+        "0000000001:10-K:0001-10K-000001",
+        "0000000001:10-Q:0001-10Q-000001",
+        "0000000002:10-K:0002-10K-000001",
+        "0000000002:10-Q:0002-10Q-000001",
+        "0000000002:8-K:0002-8K-000001",
+    ]
+    # The worker was killed: its pending write never lands, even later.
+    time.sleep(3.0)
+    assert not (source_root / "sec-edgar-filings/0000000001/8-K").exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("outcome", "exit_code"),
+    [("completed", 0), ("partial", 3), ("failed", 1), (RuntimeError, 1)],
+)
+def test_cli_exit_code_follows_run_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str | type[Exception],
+    exit_code: int,
+) -> None:
+    def fake_run(**kwargs: Any) -> SimpleNamespace:
+        assert kwargs["data_dir"] == tmp_path
+        if not isinstance(outcome, str):
+            raise outcome("boom")
+        return SimpleNamespace(status=outcome)
+
+    monkeypatch.setattr(ingest_script, "load_dotenv", lambda _path: None)
+    monkeypatch.setattr(ingest_script, "run_sec_edgar", fake_run)
+    monkeypatch.setenv("SEC_COMPANY_NAME", "LexiFin")
+    monkeypatch.setenv("SEC_EMAIL", "test@example.com")
+    monkeypatch.setattr(
+        sys, "argv", ["ingest_sec_edgar.py", "--data-dir", str(tmp_path)]
+    )
+
+    assert ingest_script.main() == exit_code

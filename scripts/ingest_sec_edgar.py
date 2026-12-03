@@ -15,6 +15,11 @@ from src.data_pipeline.contracts.ingestion import IngestionRequest
 from src.data_pipeline.pipelines.sec_edgar import run_sec_edgar
 from src.utils.logger import configure_logging, get_logger
 
+# 0 only when every filing synced; `partial` (some filings or companies failed)
+# is distinct from a run that failed outright (1, also for errors and a held lock).
+EXIT_CODES = {"completed": 0, "partial": 3}
+EXIT_FAILED = 1
+
 
 def _company_limit(value: str) -> int:
     parsed = int(value)
@@ -75,8 +80,8 @@ def main() -> int:
         )
     except Exception as error:
         logger.exception("sec_ingestion_failed", error=str(error))
-        return 1
-    return 0 if run.status in {"completed", "partial"} else 1
+        return EXIT_FAILED
+    return EXIT_CODES.get(run.status, EXIT_FAILED)
 
 
 if __name__ == "__main__":

@@ -77,6 +77,33 @@ def test_sample_bronze_links_the_sampled_filings_without_writing_the_source(
     assert (source / benchmark.MANIFEST).read_text(encoding="utf-8") == "".join(lines)
 
 
+def test_sample_bronze_skips_a_torn_manifest_tail(tmp_path: Path) -> None:
+    """A crashed ingest leaves a cut-short last line: skipped like the ingest."""
+
+    source = tmp_path / "bronze"
+    lines = _bronze(source, 40)
+    manifest = source / benchmark.MANIFEST
+    clean = benchmark.sample_bronze(source, 0.5, tmp_path / "clean")
+    torn = json.dumps({"filing_id": "sec:torn", "form": "10-K", "status": "success"})[
+        :30
+    ]
+    with manifest.open("a", encoding="utf-8") as handle:
+        handle.write(torn)
+
+    sample = benchmark.sample_bronze(source, 0.5, tmp_path / "sample")
+    whole = benchmark.sample_bronze(source, 1.0, tmp_path / "whole")
+
+    assert (tmp_path / "sample" / benchmark.MANIFEST).read_bytes() == (
+        tmp_path / "clean" / benchmark.MANIFEST
+    ).read_bytes()
+    assert (sample.filings, sample.forms) == (clean.filings, clean.forms)
+    assert whole.filings == len(lines)
+    with manifest.open("a", encoding="utf-8") as handle:
+        handle.write("\nnot json\n")
+    with pytest.raises(ValueError, match="Invalid JSONL"):
+        benchmark.sample_bronze(source, 1.0, tmp_path / "bad")
+
+
 def test_whole_bronze_is_used_in_place(tmp_path: Path) -> None:
     source = tmp_path / "bronze"
     _bronze(source, 3)

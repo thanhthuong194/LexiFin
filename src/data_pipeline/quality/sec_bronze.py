@@ -42,7 +42,11 @@ def manifest_entry_is_complete(
     data_dir: Path,
     hashes: FileHashCache,
 ) -> bool:
-    """Return whether every success artifact still matches disk."""
+    """Return whether every success artifact still matches disk.
+
+    False sends the filing to be downloaded again, so any doubt (missing,
+    resized, rehashed or unreadable file) counts as incomplete.
+    """
 
     if entry.status != "success" or not entry.artifacts:
         return False

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -12,6 +13,7 @@ import httpx
 import polars as pl
 from sec_edgar_downloader import Downloader  # type: ignore[attr-defined]  # no __all__
 
+from src.data_pipeline.connectors.sec_filings.http_retry import get_with_retry
 from src.data_pipeline.contracts.ingestion import FormType, RawArtifact
 from src.data_pipeline.storage.bronze import FileHashCache, artifact_for_path
 
@@ -62,17 +64,23 @@ def download_company_tickers(
     company_name: str,
     email: str,
     client: httpx.Client | None = None,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> bytes:
-    """Download the unmodified SEC company ticker mapping bytes."""
+    """Download the unmodified SEC company ticker mapping bytes, with retries."""
 
     headers = {"User-Agent": sec_user_agent(company_name, email)}
     if client is not None:
-        response = client.get(SEC_COMPANY_TICKERS_URL, headers=headers)
+        response = get_with_retry(
+            client, SEC_COMPANY_TICKERS_URL, headers=headers, sleep=sleep
+        )
         response.raise_for_status()
         return response.content
 
     with httpx.Client(follow_redirects=True, timeout=30.0) as owned_client:
-        response = owned_client.get(SEC_COMPANY_TICKERS_URL, headers=headers)
+        response = get_with_retry(
+            owned_client, SEC_COMPANY_TICKERS_URL, headers=headers, sleep=sleep
+        )
         response.raise_for_status()
         return response.content
 
@@ -114,7 +122,7 @@ def create_downloader(
     email: str,
     download_root: Path,
 ) -> FilingDownloader:
-    """Create the pinned sec-edgar-downloader adapter."""
+    """The pinned sec-edgar-downloader, in process (runs use the deadline worker)."""
 
     sec_user_agent(company_name, email)
     return Downloader(company_name, email, download_root)

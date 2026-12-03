@@ -39,7 +39,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from src.data_pipeline.pipelines.sec_filings.silver_stages import SILVER_STAGES
-from src.data_pipeline.storage.bronze import SecBronze
+from src.data_pipeline.storage.bronze import SecBronze, iter_jsonl_lines
 
 BUILD_SCRIPT = REPOSITORY_ROOT / "scripts" / "sec_filings" / "build_silver.py"
 MANIFEST = Path("_metadata") / "filing_manifest.jsonl"
@@ -159,14 +159,14 @@ def sample_bronze(bronze_dir: Path, fraction: float, target: Path) -> BronzeSamp
     """
 
     source = SecBronze(bronze_dir)
-    lines = (bronze_dir / MANIFEST).read_text(encoding="utf-8").splitlines(True)
-    parsed = ((line, json.loads(line)) for line in lines if line.strip())
+    # Shared reader: a torn last line (crashed ingest) is skipped, not fatal.
+    parsed = iter_jsonl_lines(bronze_dir / MANIFEST)
     entries = [(l, e) for l, e in parsed if in_sample(e["filing_id"], fraction)]
     root = bronze_dir if fraction == 1 else target
     if fraction != 1:
         sample = SecBronze(target)
         (target / MANIFEST).parent.mkdir(parents=True)
-        (target / MANIFEST).write_text("".join(l for l, _ in entries), encoding="utf-8")
+        (target / MANIFEST).write_bytes(b"".join(l for l, _ in entries))
         for _, entry in entries:
             for artifact in entry["artifacts"]:
                 _link(

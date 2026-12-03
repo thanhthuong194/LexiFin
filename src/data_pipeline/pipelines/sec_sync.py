@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import stat
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from enum import Enum, auto
 from pathlib import Path
 from time import perf_counter, time_ns
-from typing import Any
+from typing import Literal
 
 from src.data_pipeline.connectors.sec_filings.sec_edgar import (
     FilingDownloader,
@@ -18,15 +19,17 @@ from src.data_pipeline.connectors.sec_filings.sec_edgar import (
 from src.data_pipeline.contracts.ingestion import (
     CompanySyncResult,
     FilingManifestEntry,
+    FilingStatus,
     FormType,
     IngestionRequest,
+    RawArtifact,
 )
 from src.data_pipeline.pipelines.sec_state import (
     CompanySyncPlan,
     ManifestLedger,
 )
 from src.data_pipeline.quality.sec_bronze import manifest_entry_is_complete
-from src.data_pipeline.storage.bronze import FileHashCache, append_jsonl
+from src.data_pipeline.storage.bronze import FileHashCache, append_jsonl_many
 from src.utils.logger import get_logger, log_context
 from src.utils.timer import timed_operation
 
@@ -34,16 +37,34 @@ logger = get_logger(__name__)
 
 
 def _folder_state(path: Path, hashes: FileHashCache) -> dict[str, tuple[int, str]]:
+    """Size and SHA-256 of every regular file under `path`.
+
+    Both snapshots around a download hash: a file the downloader rewrites with
+    the same bytes must not count as changed, which needs its digest from
+    before. That costs little: files of complete entries are cache hits (just
+    checked against the manifest), and `inspect_filing_directory` reuses the
+    digests of the rest after the download while their stat is unchanged.
+    """
+
+    state: dict[str, tuple[int, str]] = {}
     if not path.exists():
-        return {}
-    return {
-        file_path.relative_to(path).as_posix(): (
-            file_path.stat().st_size,
-            hashes.sha256(file_path),
-        )
-        for file_path in sorted(path.rglob("*"))
-        if file_path.is_file()
-    }
+        return state
+    # walk() tells directories from d_type, so only files are stat'ed, once
+    # each; like rglob("*"), it does not descend into symlinked directories.
+    files = sorted(
+        directory / name for directory, _, names in path.walk() for name in names
+    )
+    for file_path in files:
+        try:  # Path.is_file() is False on any OSError
+            info = file_path.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            state[file_path.relative_to(path).as_posix()] = (
+                info.st_size,
+                hashes.sha256(file_path),
+            )
+    return state
 
 
 def _downloaded_bytes(
@@ -64,8 +85,7 @@ def _append_entries(
     if not entries:
         return
     with timed_operation("manifest.write", entries=len(entries)):
-        for entry in entries:
-            append_jsonl(manifest_path, entry)
+        append_jsonl_many(manifest_path, entries)
 
 
 @dataclass(frozen=True)
@@ -83,10 +103,10 @@ class SecSyncContext:
 
 @dataclass
 class _CompanyProgress:
-    """Totals and manifest view accumulated while one company syncs.
+    """Counters and manifest view of one company sync.
 
-    Updated in place, so a failure part-way through still reports everything
-    counted before it.
+    Updated in place, so a company that fails part-way still reports what it
+    counted before the error.
     """
 
     manifest: ManifestLedger
@@ -99,30 +119,42 @@ class _CompanyProgress:
 
 
 @dataclass(frozen=True)
-class _FormScan:
-    """Accession sets that decide how each downloaded directory is recorded."""
+class AccessionScan:
+    """What one form's manifest and download say about its accessions."""
 
     cik: str
     form: FormType
     sync_from: date
-    complete_before: set[str]
-    eligible: set[str]
-    known_success: set[str]
-    changed: set[str]
+    complete_before: set[str]  # complete in the manifest before the download
+    eligible: set[str]  # of those, filed in sync_from..as_of: counted skipped
+    known_success: set[str]  # any success entry, complete or not
+    changed: set[str] = field(default_factory=set)  # files changed by the download
 
 
-class _Outcome(Enum):
-    """What one accession directory adds to the manifest."""
-
+class Outcome(Enum):
     IGNORED = auto()
-    SKIPPED = auto()  # complete in the manifest and in range: counted skipped
-    RECOVERED = auto()  # on disk as a complete success entry already records
+    SKIPPED = auto()
+    RECOVERED = auto()
     WRITE_FAILED = auto()
     WRITE_SUCCESS = auto()
 
 
-def _entry(
-    scan: _FormScan, context: SecSyncContext, accession: str, **fields: Any
+@dataclass(frozen=True)
+class Classification:
+    outcome: Outcome
+    entry: FilingManifestEntry | None = None  # to append; WRITE_* only
+    counts: Literal["downloaded", "failed"] | None = None  # company counter +1
+
+
+def _entry(  # noqa: PLR0913  # one keyword per manifest entry field
+    scan: AccessionScan,
+    context: SecSyncContext,
+    accession: str,
+    *,
+    status: FilingStatus,
+    filing_date: date | None = None,
+    artifacts: tuple[RawArtifact, ...] = (),
+    error: str | None = None,
 ) -> FilingManifestEntry:
     return FilingManifestEntry(
         run_id=context.run_id,
@@ -130,45 +162,67 @@ def _entry(
         cik=scan.cik,
         accession_number=accession,
         form=scan.form,
+        status=status,
+        filing_date=filing_date,
+        artifacts=artifacts,
+        error=error,
         recorded_at=datetime.now(UTC),
-        **fields,
     )
 
 
-def _decide(  # noqa: PLR0911  # one return per outcome branch
+def classify_accession(  # noqa: PLR0911  # one return per branch
     directory: Path,
-    scan: _FormScan,
+    scan: AccessionScan,
     context: SecSyncContext,
     manifest: ManifestLedger,
-) -> tuple[_Outcome, FilingManifestEntry | None]:
-    """Classify one accession directory; WRITE_* outcomes carry the entry."""
+) -> Classification:
+    """Decide what one accession directory adds to the manifest and counters.
+
+    First match wins:
+
+    condition                                 outcome        counts
+    complete before download, in range        SKIPPED        - (skipped, up front)
+    complete before download, out of range    IGNORED        -
+    unreadable, changed by the download       WRITE_FAILED   failed
+    unreadable, unchanged                     IGNORED        -
+    filing date outside sync_from..as_of      IGNORED        -
+    a success entry matches disk again        RECOVERED      downloaded if changed
+    known success, unchanged, disk differs    IGNORED        -
+    otherwise (new, or new bytes)             WRITE_SUCCESS  downloaded if changed
+
+    The manifest is append-only, so only WRITE_* add entries. A drifted file
+    this run did not download is not recorded: its filing date widened the
+    sync window so the downloader fetches it again (`_recovery_dates`).
+    """
 
     accession = directory.name
     if accession in scan.complete_before:
-        return (
-            _Outcome.SKIPPED if accession in scan.eligible else _Outcome.IGNORED
-        ), None
+        if accession in scan.eligible:
+            return Classification(Outcome.SKIPPED)
+        return Classification(Outcome.IGNORED)
+    changed = accession in scan.changed
     try:
         filing = inspect_filing_directory(directory, context.data_dir, context.hashes)
     except (OSError, ValueError) as error:
-        if accession not in scan.changed:
-            return _Outcome.IGNORED, None
+        if not changed:
+            return Classification(Outcome.IGNORED)
         failed = _entry(scan, context, accession, status="failed", error=str(error))
-        return _Outcome.WRITE_FAILED, failed
+        return Classification(Outcome.WRITE_FAILED, failed, "failed")
 
     if (
         filing.filing_date is not None
         and not scan.sync_from <= filing.filing_date <= context.request.as_of_date
     ):
-        return _Outcome.IGNORED, None
+        return Classification(Outcome.IGNORED)
+    downloaded: Literal["downloaded"] | None = "downloaded" if changed else None
     existing_success = manifest.latest_success(scan.cik, scan.form, accession)
     if existing_success is not None and manifest_entry_is_complete(
         existing_success, context.data_dir, context.hashes
     ):
-        return _Outcome.RECOVERED, None
-    if accession in scan.known_success and accession not in scan.changed:
-        return _Outcome.IGNORED, None
-    return _Outcome.WRITE_SUCCESS, _entry(
+        return Classification(Outcome.RECOVERED, None, downloaded)
+    if accession in scan.known_success and not changed:
+        return Classification(Outcome.IGNORED)
+    success = _entry(
         scan,
         context,
         accession,
@@ -176,69 +230,134 @@ def _decide(  # noqa: PLR0911  # one return per outcome branch
         filing_date=filing.filing_date,
         artifacts=filing.artifacts,
     )
+    return Classification(Outcome.WRITE_SUCCESS, success, downloaded)
 
 
-def _accession_entry(
+def _record_accession(
     directory: Path,
-    scan: _FormScan,
+    scan: AccessionScan,
     context: SecSyncContext,
     progress: _CompanyProgress,
 ) -> FilingManifestEntry | None:
     """Count and log one accession directory; return the entry to append."""
 
     accession = directory.name
-    outcome, entry = _decide(directory, scan, context, progress.manifest)
-    match outcome:
-        case _Outcome.SKIPPED:
+    result = classify_accession(directory, scan, context, progress.manifest)
+    if result.counts == "downloaded":
+        progress.downloaded += 1
+    elif result.counts == "failed":
+        progress.failed += 1
+    match result.outcome:
+        case Outcome.SKIPPED:
             logger.info(
                 "filing_skipped",
                 accession_number=accession,
                 reason="complete_manifest_entry",
             )
-        case _Outcome.WRITE_FAILED:
-            progress.failed += 1
-            error = entry.error if entry is not None else None
+        case Outcome.WRITE_FAILED:
+            error = result.entry.error if result.entry is not None else None
             logger.error("filing_failed", accession_number=accession, error=error)
-        case _Outcome.RECOVERED | _Outcome.WRITE_SUCCESS:
-            if accession in scan.changed:
-                progress.downloaded += 1
-            recovered = {"recovered": True} if outcome is _Outcome.RECOVERED else {}
+        case Outcome.RECOVERED | Outcome.WRITE_SUCCESS:
+            recovered = (
+                {"recovered": True} if result.outcome is Outcome.RECOVERED else {}
+            )
             logger.info("filing_downloaded", accession_number=accession, **recovered)
-    return entry
+    return result.entry
+
+
+def _scan_manifest(
+    cik: str,
+    form: FormType,
+    sync_from: date,
+    context: SecSyncContext,
+    manifest: ManifestLedger,
+) -> AccessionScan:
+    """Accession sets from the manifest, before the download.
+
+    A success entry whose files no longer match disk moves the window back to
+    its filing date, so the downloader fetches that filing again.
+    """
+
+    entries = manifest.form_entries(cik, form)
+    complete = [
+        manifest_entry_is_complete(entry, context.data_dir, context.hashes)
+        for entry in entries
+    ]
+    form_sync_from = min([sync_from, *_recovery_dates(entries, complete)])
+    complete_before = {
+        entry.accession_number
+        for entry, is_complete in zip(entries, complete, strict=True)
+        if is_complete
+    }
+    return AccessionScan(
+        cik=cik,
+        form=form,
+        sync_from=form_sync_from,
+        complete_before=complete_before,
+        eligible={
+            entry.accession_number
+            for entry in entries
+            if entry.accession_number in complete_before
+            and entry.filing_date is not None
+            and form_sync_from <= entry.filing_date <= context.request.as_of_date
+        },
+        known_success={
+            entry.accession_number for entry in entries if entry.status == "success"
+        },
+    )
 
 
 def _recovery_dates(
-    entries: tuple[FilingManifestEntry, ...], context: SecSyncContext
+    entries: tuple[FilingManifestEntry, ...], complete: list[bool]
 ) -> list[date]:
     """Filing dates of success entries whose files no longer match disk."""
 
     return [
         entry.filing_date
-        for entry in entries
+        for entry, is_complete in zip(entries, complete, strict=True)
         if entry.status == "success"
         and entry.filing_date is not None
-        and not manifest_entry_is_complete(entry, context.data_dir, context.hashes)
+        and not is_complete
     ]
 
 
 def _download(
-    form_root: Path,
-    request: FormDownloadRequest,
-    complete_before: set[str],
-    context: SecSyncContext,
+    scan: AccessionScan, context: SecSyncContext
 ) -> tuple[int, dict[str, tuple[int, str]], dict[str, tuple[int, str]]]:
-    """Download one form; return the reported count and folder state around it."""
+    """Download one form; return the reported count and folder state around it.
 
+    Complete accessions are skipped, so Bronze files are never rewritten.
+    """
+
+    form_root = filing_form_root(context.source_root, scan.cik, scan.form)
+    request = FormDownloadRequest(
+        cik=scan.cik,
+        form=scan.form,
+        after=scan.sync_from,
+        before=context.request.as_of_date,
+    )
     before_state = _folder_state(form_root, context.hashes)
     started_ns = time_ns()
     try:
         with timed_operation("sec.download"):
             reported_downloaded = download_form(
-                context.downloader, request, accession_numbers_to_skip=complete_before
+                context.downloader,
+                request,
+                accession_numbers_to_skip=scan.complete_before,
             )
     finally:  # a failed download may still have written files
         context.hashes.forget_changed_since(started_ns)
     return reported_downloaded, before_state, _folder_state(form_root, context.hashes)
+
+
+def _changed_accessions(
+    before: dict[str, tuple[int, str]], after: dict[str, tuple[int, str]]
+) -> set[str]:
+    return {
+        relative_path.split("/", maxsplit=1)[0]
+        for relative_path, signature in after.items()
+        if before.get(relative_path) != signature
+    }
 
 
 def _sync_form(
@@ -248,55 +367,21 @@ def _sync_form(
     context: SecSyncContext,
     progress: _CompanyProgress,
 ) -> None:
-    as_of_date = context.request.as_of_date
-    entries = progress.manifest.form_entries(plan.cik, form)
-    form_sync_from = min([sync_from, *_recovery_dates(entries, context)])
-    progress.effective_sync_from = min(progress.effective_sync_from, form_sync_from)
-    complete_before = {
-        entry.accession_number
-        for entry in entries
-        if manifest_entry_is_complete(entry, context.data_dir, context.hashes)
-    }
-    eligible_accessions = {
-        entry.accession_number
-        for entry in entries
-        if entry.accession_number in complete_before
-        and entry.filing_date is not None
-        and form_sync_from <= entry.filing_date <= as_of_date
-    }
-    reported_downloaded, before_state, after_state = _download(
-        filing_form_root(context.source_root, plan.cik, form),
-        FormDownloadRequest(
-            cik=plan.cik, form=form, after=form_sync_from, before=as_of_date
-        ),
-        complete_before,
-        context,
-    )
-    progress.downloaded_bytes += _downloaded_bytes(before_state, after_state)
-    progress.skipped += len(eligible_accessions)
-    progress.discovered += reported_downloaded + len(eligible_accessions)
+    scan = _scan_manifest(plan.cik, form, sync_from, context, progress.manifest)
+    progress.effective_sync_from = min(progress.effective_sync_from, scan.sync_from)
 
-    scan = _FormScan(
-        cik=plan.cik,
-        form=form,
-        sync_from=form_sync_from,
-        complete_before=complete_before,
-        eligible=eligible_accessions,
-        known_success={
-            entry.accession_number for entry in entries if entry.status == "success"
-        },
-        changed={
-            relative_path.split("/", maxsplit=1)[0]
-            for relative_path, signature in after_state.items()
-            if before_state.get(relative_path) != signature
-        },
-    )
-    new_entries: list[FilingManifestEntry] = []
-    for directory in iter_accession_directories(context.source_root, plan.cik, form):
-        entry = _accession_entry(directory, scan, context, progress)
-        if entry is not None:
-            new_entries.append(entry)
+    reported_downloaded, before, after = _download(scan, context)
+    scan = replace(scan, changed=_changed_accessions(before, after))
+    progress.downloaded_bytes += _downloaded_bytes(before, after)
+    progress.skipped += len(scan.eligible)
+    progress.discovered += reported_downloaded + len(scan.eligible)
 
+    directories = iter_accession_directories(context.source_root, plan.cik, form)
+    new_entries = [
+        entry
+        for directory in directories
+        if (entry := _record_accession(directory, scan, context, progress)) is not None
+    ]
     _append_entries(context.manifest_path, new_entries)
     progress.manifest.extend(new_entries)
 

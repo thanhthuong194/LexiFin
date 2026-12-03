@@ -7,8 +7,15 @@ from datetime import date
 import polars as pl
 
 from src.data_pipeline.contracts.ingestion import UniverseMember
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 _TICKER_SEPARATOR = re.compile(r"[./_\s]+")
+
+# An unmapped holding at least this heavy (IVV `Weight (%)`) that would rank
+# inside the top-N rejects the universe: a company silently left out.
+UNMAPPED_WEIGHT_LIMIT_PCT = 0.05
 
 
 @dataclass(frozen=True)
@@ -33,7 +40,11 @@ def build_sec_universe(
     holdings_as_of_date: date,
     company_limit: int,
 ) -> UniverseBuildResult:
-    """Build a deterministic company universe aggregated by CIK."""
+    """Build a deterministic company universe aggregated by CIK.
+
+    Same inputs must give byte-identical members: they are written to the
+    snapshot's `universe.jsonl` and drive incremental membership.
+    """
 
     if not 1 <= company_limit <= 500:
         raise ValueError("company_limit must be between 1 and 500")
@@ -47,20 +58,18 @@ def build_sec_universe(
         pl.col("ticker")
         .map_elements(normalize_ticker, return_dtype=pl.String)
         .alias("ticker_normalized")
-    ).unique(subset=["ticker_normalized"], keep="first")
+    )
+    _warn_duplicate_tickers(normalized_mapping)
+    normalized_mapping = normalized_mapping.unique(
+        subset=["ticker_normalized"], keep="first"
+    )
 
     joined = normalized_holdings.join(
         normalized_mapping,
         on="ticker_normalized",
         how="left",
     )
-    unmapped = tuple(
-        joined.filter(pl.col("cik").is_null())["ticker_normalized"]
-        .drop_nulls()
-        .unique()
-        .sort()
-        .to_list()
-    )
+    unmapped_weights = _ticker_weights(joined.filter(pl.col("cik").is_null()))
     mapped = joined.filter(pl.col("cik").is_not_null())
 
     rows = mapped.select(
@@ -96,6 +105,14 @@ def build_sec_universe(
             f"company_limit={company_limit}"
         )
 
+    cut = ranked[:company_limit]
+    _check_unmapped_in_cut(
+        unmapped_weights,
+        cut_weight=cut[-1][4],
+        members_weight=sum(item[4] for item in cut),
+        company_limit=company_limit,
+    )
+
     members = tuple(
         UniverseMember(
             snapshot_id=snapshot_id,
@@ -108,7 +125,71 @@ def build_sec_universe(
             weight_pct=weight,
         )
         for rank, (cik, company_name, primary_ticker, aliases, weight) in enumerate(
-            ranked[:company_limit], start=1
+            cut, start=1
         )
     )
-    return UniverseBuildResult(members=members, unmapped_tickers=unmapped)
+    return UniverseBuildResult(
+        members=members, unmapped_tickers=tuple(sorted(unmapped_weights))
+    )
+
+
+def _warn_duplicate_tickers(mapping: pl.DataFrame) -> None:
+    """Log SEC tickers that normalize to one key; the first row wins."""
+
+    duplicates = (
+        mapping.filter(pl.col("ticker_normalized").is_duplicated())
+        .group_by("ticker_normalized", maintain_order=True)
+        .agg(pl.col("cik"))
+    )
+    for ticker, ciks in duplicates.iter_rows():
+        logger.warning(
+            "sec_ticker_mapping_duplicate",
+            ticker=ticker,
+            ciks=[str(cik) for cik in ciks],
+            conflicting=len(set(ciks)) > 1,
+            kept_cik=str(ciks[0]),
+        )
+
+
+def _ticker_weights(rows: pl.DataFrame) -> dict[str, float]:
+    """Total weight per normalized ticker (null weights count as 0)."""
+
+    weights: dict[str, float] = {}
+    for ticker, weight in rows.select(
+        "ticker_normalized", pl.col("Weight (%)").cast(pl.Float64)
+    ).iter_rows():
+        if ticker is not None:
+            weights[ticker] = weights.get(ticker, 0.0) + (weight or 0.0)
+    return weights
+
+
+def _check_unmapped_in_cut(
+    unmapped_weights: dict[str, float],
+    *,
+    cut_weight: float,
+    members_weight: float,
+    company_limit: int,
+) -> None:
+    """Log unmapped weight ranking inside the top-N; reject heavy ones."""
+
+    # Ties with the last member count as inside: the order would be arbitrary.
+    in_cut = {t: w for t, w in unmapped_weights.items() if w >= cut_weight}
+    in_cut_weight = sum(in_cut.values(), 0.0)
+    total = members_weight + in_cut_weight
+    share = 100.0 * in_cut_weight / total if total > 0 else 0.0
+    logger.info(
+        "universe_unmapped_weight",
+        company_limit=company_limit,
+        unmapped_tickers=len(unmapped_weights),
+        unmapped_weight_pct=sum(unmapped_weights.values(), 0.0),
+        unmapped_in_cut_tickers=sorted(in_cut),
+        unmapped_in_cut_weight_pct=in_cut_weight,
+        unmapped_in_cut_share_pct=share,
+    )
+    heavy = sorted(t for t, w in in_cut.items() if w >= UNMAPPED_WEIGHT_LIMIT_PCT)
+    if heavy:
+        raise ValueError(
+            f"Unmapped IVV tickers would rank inside the top {company_limit} "
+            f"with weight >= {UNMAPPED_WEIGHT_LIMIT_PCT}%: "
+            + ", ".join(f"{t} ({in_cut[t]}%)" for t in heavy)
+        )

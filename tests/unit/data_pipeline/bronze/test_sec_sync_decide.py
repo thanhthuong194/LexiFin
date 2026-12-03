@@ -11,14 +11,14 @@ from src.data_pipeline.connectors.sec_filings.sec_edgar import (
     inspect_filing_directory,
 )
 from src.data_pipeline.contracts.ingestion import FilingManifestEntry, IngestionRequest
-from src.data_pipeline.pipelines.sec_state import ManifestLedger
+from src.data_pipeline.pipelines.sec_state import CompanySyncPlan, ManifestLedger
 from src.data_pipeline.pipelines.sec_sync import (
+    AccessionScan,
+    Classification,
+    Outcome,
     SecSyncContext,
-    _accession_entry,
-    _CompanyProgress,
-    _decide,
-    _FormScan,
-    _Outcome,
+    classify_accession,
+    sync_company,
 )
 from src.data_pipeline.storage.bronze import FileHashCache, sha256_bytes
 
@@ -64,8 +64,8 @@ def _accession_dir(
     return directory
 
 
-def _scan(sync_from: date = date(2025, 1, 1), **sets: set[str]) -> _FormScan:
-    return _FormScan(
+def _scan(sync_from: date = date(2025, 1, 1), **sets: set[str]) -> AccessionScan:
+    return AccessionScan(
         cik=CIK,
         form="10-K",
         sync_from=sync_from,
@@ -95,24 +95,27 @@ def _success_entry(directory: Path, context: SecSyncContext) -> FilingManifestEn
     )
 
 
+def _classify(
+    directory: Path,
+    scan: AccessionScan,
+    context: SecSyncContext,
+    ledger: ManifestLedger | None = None,
+) -> Classification:
+    return classify_accession(directory, scan, context, ledger or ManifestLedger([]))
+
+
 def test_complete_and_eligible_is_skipped(context: SecSyncContext) -> None:
     directory = _accession_dir(context)
     scan = _scan(complete_before={ACCESSION}, eligible={ACCESSION})
 
-    assert _decide(directory, scan, context, ManifestLedger([])) == (
-        _Outcome.SKIPPED,
-        None,
-    )
+    assert _classify(directory, scan, context) == Classification(Outcome.SKIPPED)
 
 
 def test_complete_but_not_eligible_is_ignored(context: SecSyncContext) -> None:
     directory = _accession_dir(context)
     scan = _scan(complete_before={ACCESSION})
 
-    assert _decide(directory, scan, context, ManifestLedger([])) == (
-        _Outcome.IGNORED,
-        None,
-    )
+    assert _classify(directory, scan, context) == Classification(Outcome.IGNORED)
 
 
 @pytest.mark.parametrize("submission", [None, b""], ids=["missing", "empty"])
@@ -122,9 +125,10 @@ def test_changed_uninspectable_directory_writes_failed_entry(
     directory = _accession_dir(context, submission=submission)
     scan = _scan(changed={ACCESSION})
 
-    outcome, entry = _decide(directory, scan, context, ManifestLedger([]))
+    result = _classify(directory, scan, context)
 
-    assert outcome is _Outcome.WRITE_FAILED
+    assert result.outcome is Outcome.WRITE_FAILED
+    entry = result.entry
     assert entry is not None
     assert entry.run_id == "run-now"
     assert entry.filing_id == f"{CIK}:10-K:{ACCESSION}"
@@ -137,16 +141,32 @@ def test_changed_uninspectable_directory_writes_failed_entry(
     assert "Missing or empty filing submission" in entry.error
 
 
+class _BrokenDownloader:
+    """Writes a 10-K accession folder without a submission."""
+
+    def __init__(self, context: SecSyncContext) -> None:
+        self.context = context
+
+    def get(self, form: str, *args: Any, **kwargs: Any) -> int:
+        if form != "10-K":
+            return 0
+        _accession_dir(self.context, submission=None)
+        return 1
+
+
 def test_failed_entry_is_counted_failed(context: SecSyncContext) -> None:
-    directory = _accession_dir(context, submission=None)
-    progress = _CompanyProgress(
-        manifest=ManifestLedger([]), effective_sync_from=date(2025, 1, 1)
+    context = replace(context, downloader=_BrokenDownloader(context))
+    ledger = ManifestLedger([])
+
+    result, _ = sync_company(
+        plan=CompanySyncPlan(cik=CIK, membership="new", sync_from=None),
+        sync_from=date(2025, 1, 1),
+        context=context,
+        manifest=ledger,
     )
 
-    entry = _accession_entry(directory, _scan(changed={ACCESSION}), context, progress)
-
-    assert entry is not None and entry.status == "failed"
-    assert (progress.failed, progress.downloaded) == (1, 0)
+    assert [entry.status for entry in ledger.entries] == ["failed"]
+    assert (result.failed, result.downloaded) == (1, 0)
 
 
 def test_unchanged_uninspectable_directory_is_ignored(
@@ -154,10 +174,7 @@ def test_unchanged_uninspectable_directory_is_ignored(
 ) -> None:
     directory = _accession_dir(context, submission=None)
 
-    assert _decide(directory, _scan(), context, ManifestLedger([])) == (
-        _Outcome.IGNORED,
-        None,
-    )
+    assert _classify(directory, _scan(), context) == Classification(Outcome.IGNORED)
 
 
 @pytest.mark.parametrize(
@@ -172,10 +189,7 @@ def test_filing_date_out_of_range_is_ignored(
     context = _as_of(context, as_of)
     scan = _scan(sync_from, changed={ACCESSION})
 
-    assert _decide(directory, scan, context, ManifestLedger([])) == (
-        _Outcome.IGNORED,
-        None,
-    )
+    assert _classify(directory, scan, context) == Classification(Outcome.IGNORED)
 
 
 def test_range_bounds_are_inclusive(context: SecSyncContext) -> None:
@@ -183,25 +197,25 @@ def test_range_bounds_are_inclusive(context: SecSyncContext) -> None:
     context = _as_of(context, date(2026, 1, 15))
     scan = _scan(date(2026, 1, 15), changed={ACCESSION})
 
-    outcome, _ = _decide(directory, scan, context, ManifestLedger([]))
-
-    assert outcome is _Outcome.WRITE_SUCCESS
+    assert _classify(directory, scan, context).outcome is Outcome.WRITE_SUCCESS
 
 
 @pytest.mark.parametrize(
-    ("changed", "downloaded"), [({ACCESSION}, 1), (set(), 0)], ids=["changed", "same"]
+    ("changed", "counts"),
+    [({ACCESSION}, "downloaded"), (set(), None)],
+    ids=["changed", "same"],
 )
 def test_complete_success_in_ledger_is_recovered(
-    context: SecSyncContext, changed: set[str], downloaded: int
+    context: SecSyncContext, changed: set[str], counts: str | None
 ) -> None:
     directory = _accession_dir(context)
     ledger = ManifestLedger([_success_entry(directory, context)])
     scan = _scan(known_success={ACCESSION}, changed=changed)
-    progress = _CompanyProgress(manifest=ledger, effective_sync_from=date(2025, 1, 1))
 
-    assert _decide(directory, scan, context, ledger) == (_Outcome.RECOVERED, None)
-    assert _accession_entry(directory, scan, context, progress) is None
-    assert (progress.downloaded, progress.failed) == (downloaded, 0)
+    result = _classify(directory, scan, context, ledger)
+
+    assert (result.outcome, result.entry) == (Outcome.RECOVERED, None)
+    assert result.counts == counts
 
 
 def test_known_success_incomplete_on_disk_and_unchanged_is_ignored(
@@ -212,10 +226,9 @@ def test_known_success_incomplete_on_disk_and_unchanged_is_ignored(
     (directory / "primary-document.html").write_bytes(PRIMARY + b"<!-- edit -->")
     ledger = ManifestLedger([recorded])
 
-    assert _decide(directory, _scan(known_success={ACCESSION}), context, ledger) == (
-        _Outcome.IGNORED,
-        None,
-    )
+    assert _classify(
+        directory, _scan(known_success={ACCESSION}), context, ledger
+    ) == Classification(Outcome.IGNORED)
 
 
 def test_known_success_redownloaded_with_other_bytes_writes_new_entry(
@@ -227,23 +240,22 @@ def test_known_success_redownloaded_with_other_bytes_writes_new_entry(
     (directory / "primary-document.html").write_bytes(PRIMARY + b"<!-- edit -->")
     scan = _scan(known_success={ACCESSION}, changed={ACCESSION})
 
-    outcome, entry = _decide(directory, scan, context, ManifestLedger([recorded]))
+    result = _classify(directory, scan, context, ManifestLedger([recorded]))
 
-    assert outcome is _Outcome.WRITE_SUCCESS
-    assert entry is not None
-    assert entry.artifacts != recorded.artifacts
+    assert result.outcome is Outcome.WRITE_SUCCESS
+    assert result.entry is not None
+    assert result.entry.artifacts != recorded.artifacts
 
 
 def test_new_filing_writes_success_entry(context: SecSyncContext) -> None:
     directory = _accession_dir(context)
     scan = _scan(changed={ACCESSION})
-    progress = _CompanyProgress(
-        manifest=ManifestLedger([]), effective_sync_from=date(2025, 1, 1)
-    )
 
-    outcome, entry = _decide(directory, scan, context, progress.manifest)
+    result = _classify(directory, scan, context)
 
-    assert outcome is _Outcome.WRITE_SUCCESS
+    assert result.outcome is Outcome.WRITE_SUCCESS
+    assert result.counts == "downloaded"
+    entry = result.entry
     assert entry is not None
     assert entry.run_id == "run-now"
     assert entry.filing_id == f"{CIK}:10-K:{ACCESSION}"
@@ -267,5 +279,3 @@ def test_new_filing_writes_success_entry(context: SecSyncContext) -> None:
             len(PRIMARY),
         ),
     ]
-    assert _accession_entry(directory, scan, context, progress) is not None
-    assert progress.downloaded == 1
