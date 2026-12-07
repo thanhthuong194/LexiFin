@@ -364,3 +364,8 @@ prune_hard_negatives  # used by scripts/evals/check_testset.py (src/evals/checks
 load_chunk_texts  # used by scripts/evals/check_testset.py (src/evals/checks.py)
 read_exclusion  # used by scripts/evals/sample_testset.py (src/evals/sampling.py)
 append_jsonl  # single-record API kept beside append_jsonl_many (src/data_pipeline/storage/bronze.py)
+build_layer1  # unused function (src/data_pipeline/pipelines/graph_rag/layer1.py:485)
+edge  # unused variable (src/data_pipeline/pipelines/graph_rag/rules.py:34)
+_._compiles  # unused method (src/data_pipeline/pipelines/graph_rag/rules.py:42)
+load_rules  # unused function (src/data_pipeline/pipelines/graph_rag/rules.py:67)
+audit_layer1  # unused function (src/data_pipeline/quality/graph_rag/layer1_audit.py:221)

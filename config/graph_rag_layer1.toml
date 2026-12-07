@@ -1,0 +1,279 @@
+# Rules of GraphRAG layer 1 (deterministic graph + metrics from Silver XBRL).
+# Data, not code: every special case is a line here. Profile behind each rule:
+# docs/plans/graphrag_layer1_spec.md section 2.
+
+# XBRL axes whose members become graph nodes (matched on the axis local name;
+# us-gaap and srt versions alike). Every other axis is accounting structure.
+[[axes]]
+axis = "StatementBusinessSegmentsAxis"
+label = "Segment"
+edge = "HAS_SEGMENT"
+
+[[axes]]
+axis = "ProductOrServiceAxis"
+label = "Product"
+edge = "SELLS"
+
+[[axes]]
+axis = "StatementGeographicalAxis"
+label = "Geography"
+edge = "OPERATES_IN"
+
+[[axes]]
+axis = "MajorCustomersAxis"
+label = "Customer"
+edge = "HAS_CUSTOMER"
+
+[[axes]]
+axis = "BusinessAcquisitionAxis"
+label = "Acquisition"
+edge = "ACQUIRED"
+
+[[axes]]
+axis = "ScheduleOfEquityMethodInvestmentEquityMethodInvesteeNameAxis"
+label = "Investee"
+edge = "INVESTS_IN"
+
+[[axes]]
+axis = "LegalEntityAxis"
+label = "LegalEntity"
+edge = "HAS_ENTITY"
+
+[[axes]]
+axis = "IndividualAxis"
+label = "Person"
+edge = "HAS_PERSON"
+
+[[axes]]
+axis = "LitigationCaseAxis"
+label = "LegalCase"
+edge = "PARTY_TO"
+
+[[axes]]
+axis = "CounterpartyNameAxis"
+label = "Counterparty"
+edge = "HAS_COUNTERPARTY"
+
+# Member roles, first match wins (regex on the member local name, case
+# sensitive); `labels` empty = every label. Unmatched members are "entity".
+# Conservative: a real name wrongly kept as entity costs less than one hidden.
+[[roles]]
+role = "aggregate"
+labels = []
+pattern = '^(All)?Others?([A-Z]|Member$)|^Corporate(AndOther|Other|NonSegment|AndEliminations|AndUnallocated|AndReconciling|Member$)|^Total(Segments?|Reportable|Company|Consolidated)|^ReportableSegments?(Member$|Aggregation)|Elimination|^Intersegment|^Consolidat(ed|ing)?(Company|Total|Entities|Reclassification|Member$)|^RestOf|^Remaining'
+
+[[roles]]
+role = "anonymous"
+labels = ["Customer", "Acquisition", "Counterparty", "Investee"]
+pattern = '^(Customers?|Distributors?|Wholesalers?|Clients?|Vendors?|Suppliers?|Tenants?|EndUsers?|RevenueCustomer)(One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|[A-J]|[0-9]+)?Member$|^(One|Two|Three|Four|Five|Largest|SecondLargest|ThirdLargest|Significant|Major|Single|Top)(Customers?|Distributors?|Clients?|Tenants?)|SeriesOfIndividuallyImmaterial|^A?(19|20)[0-9]{2}Acquisitions?Member$|^Acquisitions?(19|20)[0-9]{2}|^(Various|Immaterial|Individually)'
+
+# Geography buckets, not places (us-gaap NonUsMember, ForeignCountryMember…).
+[[roles]]
+role = "aggregate"
+labels = ["Geography"]
+pattern = '^(International|NonUs|NonUS|Foreign|Domestic|ReportableGeographicalComponents|Total)'
+
+[[roles]]
+role = "class"
+labels = ["Product"]
+pattern = '^(Products?|Services?|ServiceOther|ProductAndService|LicenseAndService|Licenses?)Member$'
+
+[[roles]]
+role = "class"
+labels = ["Customer"]
+pattern = '^(SalesTo)?(Commercial|Residential|Industrial|Wholesale|Retail|Consumer|Intersegment|External|Affiliate|Dealer|Channel|Segment)'
+
+# Metrics: concepts in priority order (us-gaap), unit and period kind. A
+# concept on a face statement of the filing wins, then concept order, then
+# the latest filing.
+[[metrics]]
+metric = "revenue"
+concepts = ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet", "RevenuesNetOfInterestExpense", "RegulatedAndUnregulatedOperatingRevenue"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "cost_of_revenue"
+concepts = ["CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold", "CostOfServices"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "gross_profit"
+concepts = ["GrossProfit"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "operating_income"
+concepts = ["OperatingIncomeLoss"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "pretax_income"
+concepts = ["IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest", "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "income_tax"
+concepts = ["IncomeTaxExpenseBenefit"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "net_income"
+concepts = ["NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "eps_basic"
+concepts = ["EarningsPerShareBasic"]
+unit = "USD/shares"
+period = "duration"
+
+[[metrics]]
+metric = "eps_diluted"
+concepts = ["EarningsPerShareDiluted"]
+unit = "USD/shares"
+period = "duration"
+
+[[metrics]]
+metric = "rd_expense"
+concepts = ["ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "sga_expense"
+concepts = ["SellingGeneralAndAdministrativeExpense"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "interest_expense"
+concepts = ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "depreciation_amortization"
+concepts = ["DepreciationDepletionAndAmortization", "DepreciationAndAmortization", "DepreciationAmortizationAndAccretionNet"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "share_based_compensation"
+concepts = ["ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "operating_cash_flow"
+concepts = ["NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "capex"
+concepts = ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "buybacks"
+concepts = ["PaymentsForRepurchaseOfCommonStock"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "dividends_paid"
+concepts = ["PaymentsOfDividendsCommonStock", "PaymentsOfDividends"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "dividends_per_share"
+concepts = ["CommonStockDividendsPerShareDeclared", "CommonStockDividendsPerShareCashPaid"]
+unit = "USD/shares"
+period = "duration"
+
+[[metrics]]
+metric = "diluted_shares"
+concepts = ["WeightedAverageNumberOfDilutedSharesOutstanding"]
+unit = "shares"
+period = "duration"
+
+[[metrics]]
+metric = "net_interest_income"
+concepts = ["InterestIncomeExpenseNet"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "premiums_earned"
+concepts = ["PremiumsEarnedNet"]
+unit = "USD"
+period = "duration"
+
+[[metrics]]
+metric = "total_assets"
+concepts = ["Assets"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "current_assets"
+concepts = ["AssetsCurrent"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "total_liabilities"
+concepts = ["Liabilities"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "current_liabilities"
+concepts = ["LiabilitiesCurrent"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "equity"
+concepts = ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "cash"
+concepts = ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "long_term_debt"
+concepts = ["LongTermDebt", "LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "goodwill"
+concepts = ["Goodwill"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "deposits"
+concepts = ["Deposits"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "shares_outstanding"
+concepts = ["CommonStockSharesOutstanding"]
+unit = "shares"
+period = "instant"

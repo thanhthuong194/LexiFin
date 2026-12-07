@@ -355,6 +355,18 @@ def added_data_files(table: Table) -> list[str]:
     ]
 
 
+def parquet_files(table: Table) -> list[str]:
+    """Local paths of the current snapshot's data files, for DuckDB to read.
+
+    Tables are append-only, so a data file with delete files raises ValueError.
+    """
+
+    tasks = list(table.scan().plan_files())
+    if any(task.delete_files for task in tasks):
+        raise ValueError(f"{table.name()} has delete files")
+    return [task.file.file_path.removeprefix("file://") for task in tasks]
+
+
 def scan_batches(
     table: Table,
     columns: Sequence[str] | None = None,

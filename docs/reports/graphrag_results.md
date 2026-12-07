@@ -115,6 +115,51 @@ Thời gian truy vấn (Đo, homepc, giới hạn 3 GB RAM DuckDB): toàn bộ k
 
 Có 2.509 văn bản EX-21 trong bảng Silver `documents` (Đo), nhưng Silver chưa parse text của chúng. Parse bản mới nhất của mỗi công ty: **Dự kiến** 25–75 nghìn cạnh `SUBSIDIARY_OF`, chính xác gần tuyệt đối (giả định 50–150 công ty con mỗi công ty, chưa đếm). Cần mở lại Silver (thêm stage). Quyết định đang mở.
 
+### 4.4 Kết quả lớp 1 (Thực tế, 07/12/2026, 500 công ty)
+
+Code: `scripts/graph_rag/build_layer1.py` (mô hình và quy tắc: `docs/data/graph_rag_model.md`; bằng chứng profiling: `docs/plans/graphrag_layer1_spec.md` §2). Tất định, không LLM, đọc Silver chỉ đọc, mỗi lần chạy thay toàn bộ 7 bảng Gold `graph_rag.*` trong `data/gold` trên homepc.
+
+| Bảng | Số dòng | Ghi chú |
+|---|---|---|
+| `companies` | 600 | 500 công ty trong universe + 100 CIK đồng đăng ký; lịch tài chính mỗi CIK |
+| `members` | 24.382 | 21.985 `entity`; 175 vùng địa lý chuẩn dùng chung (mã quốc gia/bang), còn lại riêng từng công ty |
+| `company_members` (cạnh) | 27.008 | 24.399 cạnh tới node `entity` |
+| `metric_values` | 505.074 | 261.902 tổng công ty + 243.172 theo member; 167.128 FY + 337.946 quý |
+| `filing_events` | 40.891 | 25 loại item 8-K, 30.754 filing |
+| `filing_references` | 17.941 | khớp số đo ở 4.1 |
+| `co_registrants` | 102 | 52 công ty nộp; 4.1 đếm 224 theo cách khác (có cả cặp hai chiều) |
+
+Cạnh theo loại (cạnh tới `entity` / tổng / số công ty): SELLS 4.763 / 5.396 / 448; OPERATES_IN 3.580 / 4.210 / 452; ACQUIRED 3.537 / 3.833 / 435; HAS_SEGMENT 2.636 / 3.072 / 456; INVESTS_IN 2.331 / 2.437 / 303; HAS_ENTITY 2.257 / 2.296 / 324; HAS_PERSON 2.003 / 2.004 / 310; PARTY_TO 1.495 / 1.507 / 244; HAS_COUNTERPARTY 1.116 / 1.139 / 244; HAS_CUSTOMER 681 / 1.114 / 245 (khách hàng phần lớn ẩn danh, như dự kiến ở 4.1).
+
+So với dự kiến 4.2: node member 24.382 (dự kiến ~18.000 member trong ~60.000 node gồm cả filing); cạnh công ty → member 27.008. Phần chênh là ba trục thêm vào (Investee, LegalEntity, Counterparty: 7.872 cạnh). Gộp tên đổi qua các năm (`GoogleCloudMember` → `GoogleCloudSegmentMember`, `Zynga` → `ZyngaInc`) làm số phân khúc giảm từ 3.341 xuống 3.072.
+
+**Kiểm tra (audit, chạy cuối mỗi lần build): 0 FAIL.**
+- PASS: khóa duy nhất ở cả 7 bảng; không cạnh mồ côi; 505.074/505.074 giá trị khớp fact Silver gốc (giá trị, concept, kỳ).
+- WARN `fiscal_calendar`: 99/9.787 filing 10-K/10-Q (1,01%; ngưỡng FAIL 2%) có nhãn kỳ khác nhãn DEI của chính filer. Đã soi từng công ty: đều là lỗi khai báo của filer (Berkley, PPL, Mettler ghi năm lùi; Disney, Dell, BXP ghi "FY" trong 10-Q; Seagate ghi FY2027 cho năm 2025). Riêng Ferguson đổi tháng kết thúc năm (7 → 12): 2 filing.
+- Độ phủ năm tài chính gần nhất của 500 công ty: revenue 98,2%, net income 99,6%, total assets 99,6%. Thiếu revenue 9 công ty, đều do dữ liệu nguồn: 4 ngân hàng không tag tổng doanh thu (Fifth Third, Regions, Truist, Synchrony); APA và Vivmark dùng concept riêng; L3Harris tag doanh thu cả năm FY2025 bằng context quý 4 ngay trong 10-K; ExxonMobil Holdings và Honeywell Aerospace là pháp nhân mới, chưa nộp 10-K.
+
+**Đối chiếu tay (agent review độc lập, so với số công bố):** đúng cho Walmart (năm tài chính kết thúc tháng 1), Costco và Kroger (năm 52/53 tuần, quý 16 tuần), JPMorgan, Progressive, PPL, GE Aerospace, Apple, NVIDIA (tổng doanh thu phân khúc bằng tổng công ty). Sau khi sửa (mục dưới) cũng đúng cho General Mills, BlackRock, NetApp, Ares, Duke, NextEra, American Water và Williams.
+
+**Thời gian (homepc, 12 luồng, DuckDB 8 GB):** dựng khoảng 2 phút khi cache đĩa đã ấm, khoảng 5 phút khi đĩa lạnh (bước nặng nhất là lọc fact chỉ tiêu: 85–165 s); cả audit khoảng 10–12 phút. Dự kiến ở 8.5 là 10–15 phút.
+
+**Lỗi gặp phải và cách khắc phục** (tìm qua 3 lần build thử và review độc lập):
+
+| Lỗi | Ví dụ | Sửa |
+|---|---|---|
+| Kỳ trượt 12 tháng (TTM) trong 10-Q bị gán thành FY | Amazon có FY2026 giả | FY phải kết thúc đúng tháng cuối năm tài chính |
+| Instant ngày bất kỳ bị làm tròn thành kỳ | Goodwill Waters ngày mua lại 09/02/2026 thành FY2026 | Instant chỉ được gán kỳ khi trùng ngày kết thúc một kỳ (duration) của chính công ty |
+| Ưu tiên filing mới nhất làm lẫn concept | Equity gồm NCI, cash gồm tiền hạn chế lấy từ filing sau: 4.327 + 2.692 dòng | Concept trước, filing mới nhất sau: còn 329 + 245 dòng thật sự bị trình bày lại |
+| Concept chỉ có trong thuyết minh thắng tổng doanh thu | General Mills 2.038 thay vì 19.857 triệu USD (doanh thu liên doanh tag thiếu trục); utility lấy doanh thu hợp đồng thay vì tổng | Ưu tiên concept nằm trên báo cáo tài chính chính (role EDGAR `- Statement -`) |
+| Offset năm tài chính sai khi filer ghi lệch | CrowdStrike: 3/5 10-K ghi lùi một năm, 15 filing lệch | Tính mode trên cả 10-K và 10-Q |
+| Quý 16 tuần bị bỏ | Kroger không có Q1 | Quý dài 80–115 ngày |
+| Regex vai trò quá rộng | Công ty con Con Edison bị coi là `aggregate`; Walmart, Red Bull bị coi là nhóm khách hàng | Neo `^` và thu hẹp mẫu; thêm nhóm vùng (`NonUs`, `International`) |
+| Chuẩn hóa tên xóa "Member" ở giữa tên | Costco `MembershipMember` thành "ship" | Chỉ bỏ hậu tố; bỏ thêm hậu tố pháp lý (Inc, LLC, Corp…; giữ LP) |
+
+**Giới hạn còn lại (đã biết, chưa sửa):**
+- Mẫu 120 node `entity` có khoảng 17% là tên chung chung chứ không phải thực thể (`DIYCustomer`, `HVAC`). Đây là lỗi rẻ hơn so với giấu một tên thật.
+- Giá trị theo member có thể lấy từ các filing khác nhau (trình bày lại sau spin-off): chỉ cộng các giá trị trong cùng một `source_filing_id`.
+- `value_first_reported` khác `value` ở 21.001 dòng. Đó là trình bày lại thật (Honeywell FY2024 38,5 → 34,7 tỷ sau spin-off Solstice).
+
 ## 5. Lớp 2: LLM trích quan hệ
 
 ### 5.1 Phạm vi (Đo, chunk văn bản 500 công ty)
@@ -206,6 +251,8 @@ Nhỏ hơn nhiều so với ước tính ở `graphrag.md` (2–5 tr node, 10–
 
 ## 7. Lưu trữ: Gold `graph_rag.*` (Dự kiến)
 
+Lớp 1 đã dựng với 7 bảng, gọn hơn bảng dưới: `companies`, `members`, `company_members`, `metric_values` (gộp `company_metrics` và `dimension_values`), `filing_events`, `filing_references`, `co_registrants`. Chưa làm `concept_edges` (§4.4).
+
 | Bảng | Grain | Số dòng dự kiến | Lớp |
 |---|---|---|---|
 | `companies` | 1 CIK | 600 | 1 |
@@ -229,7 +276,7 @@ Neo4j nạp từ `companies`, `filing_events`, `company_dimensions`, `filing_ref
 
 | Metric | Đo gì | Cách đo | Ngưỡng | Dự kiến | Căn cứ | Thực tế |
 |---|---|---|---|---|---|---|
-| `graph.layer1_consistency` | Lớp 1 khớp Silver | Code đối chiếu số node/cạnh, giá trị fact, không cạnh mồ côi | 0 FAIL | 0 FAIL | Tất định, như audit Silver | |
+| `graph.layer1_consistency` | Lớp 1 khớp Silver | Code đối chiếu số node/cạnh, giá trị fact, không cạnh mồ côi | 0 FAIL | 0 FAIL | Tất định, như audit Silver | 0 FAIL, 1 WARN (07/12, §4.4) |
 | `edge.quote_valid` | Câu trích có trong chunk | Code, 100% cạnh | ≥ 0,95 | 0,97–1,00 | Pilot 159/159 | |
 | `edge.precision` | Cạnh đúng | Chấm tay 300–500 cạnh, lấy mẫu theo loại quan hệ | ≥ 0,90 | 0,85–0,92 | Pilot 0,68 (soi tay 60 cạnh) → 0,93 nếu sửa schema; trừ hao mẫu nhỏ | |
 | `edge.recall` | Không sót quan hệ | Chấm hết quan hệ trong ~50 đoạn, so với đã trích | ≥ 0,70 | 0,65–0,80 | Pilot chưa đo; gleaning tăng recall | |
