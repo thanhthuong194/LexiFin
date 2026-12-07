@@ -22,6 +22,7 @@ from src.llm import (
     get_embedder,
     get_reranker,
 )
+from src.rag_engine.retrieval.metrics import MetricTable
 from src.rag_engine.retrieval.retriever import Models, Retriever, RetrieverSettings
 
 # Errors of one question's server calls: record them and go on.
@@ -41,6 +42,12 @@ def add_retriever_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-rerank", action="store_true")
     parser.add_argument(
         "--llm-cache-dir", type=Path, help="Cache query-model replies here"
+    )
+    parser.add_argument(
+        "--metrics-gold-dir",
+        type=Path,
+        help="Gold dir with graph_rag.metric_values: add exact XBRL metric "
+        "values to questions that ask for them (off when omitted)",
     )
 
 
@@ -80,7 +87,14 @@ def retriever_from_args(
     reranker, rerank_note = _optional_reranker(args)
     retriever = Retriever(
         client,
-        Models(get_embedder(args.embedding_profile), chat, reranker),
+        Models(
+            get_embedder(args.embedding_profile),
+            chat,
+            reranker,
+            MetricTable.from_gold(args.metrics_gold_dir)
+            if args.metrics_gold_dir
+            else None,
+        ),
         settings=settings,
         today=today,
     )

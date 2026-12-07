@@ -67,7 +67,7 @@ def passage_header(number: int, passage: Passage) -> str:
         passage.company_name,
         passage.document_type,
         period,
-        f"filed {passage.filing_date}",
+        f"filed {passage.filing_date}" if passage.filing_date else "",
         passage.section_title,
     )
     return f"[{number}] " + " | ".join(f for f in fields if f)

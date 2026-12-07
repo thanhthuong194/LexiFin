@@ -152,6 +152,13 @@ concepts = ["SellingGeneralAndAdministrativeExpense"]
 unit = "USD"
 period = "duration"
 
+# Not CostsAndExpenses (includes cost of revenue) or NoninterestExpense (banks).
+[[metrics]]
+metric = "operating_expenses"
+concepts = ["OperatingExpenses", "OperatingCostsAndExpenses"]
+unit = "USD"
+period = "duration"
+
 [[metrics]]
 metric = "interest_expense"
 concepts = ["InterestExpense", "InterestExpenseNonoperating", "InterestExpenseDebt"]
@@ -227,6 +234,18 @@ period = "instant"
 [[metrics]]
 metric = "current_assets"
 concepts = ["AssetsCurrent"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "accounts_receivable"
+concepts = ["AccountsReceivableNetCurrent", "ReceivablesNetCurrent"]
+unit = "USD"
+period = "instant"
+
+[[metrics]]
+metric = "inventory"
+concepts = ["InventoryNet"]
 unit = "USD"
 period = "instant"
 

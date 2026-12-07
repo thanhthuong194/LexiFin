@@ -696,7 +696,11 @@ def _failure(item: Scored) -> list[str]:
         *(f"  - note: {n}" for n in row["notes"]),
     ]
     for p in row["passages"][:3]:
-        period = f"FY{p['fiscal_year']} {p['fiscal_period'] or ''}".strip()
+        period = (
+            f"FY{p['fiscal_year']} {p['fiscal_period'] or ''}".strip()
+            if p["fiscal_year"]
+            else ""
+        )
         lines.append(
             f"  - [{p['rank']}] {p['company_name']} {p['form']} {period} | {p['section_title']} | {', '.join(p['hit_chunk_ids'])}"
         )

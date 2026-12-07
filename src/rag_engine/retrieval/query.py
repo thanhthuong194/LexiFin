@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, create_model
 
 from src.llm import ChatModel, ChatOptions, LLMError, Message, generate_structured
 from src.rag_engine.retrieval.corpora import CorpusProfile
+from src.rag_engine.retrieval.metrics import METRICS
 
 PERIODS = ("FY", "Q1", "Q2", "Q3", "Q4")
 _MIN_YEAR, _MAX_YEAR = 1990, 2100
@@ -76,9 +77,13 @@ class QueryAnalysis(BaseModel):
 
 
 @cache
-def analysis_model(languages: tuple[str, ...]) -> type[QueryAnalysis]:
+def analysis_model(
+    languages: tuple[str, ...], *, metrics: bool = False
+) -> type[QueryAnalysis]:
     """`QueryAnalysis` whose `searches` requires one text per language, so a
-    strict schema cannot leave a corpus without its search text."""
+    strict schema cannot leave a corpus without its search text; with
+    `metrics`, also the metric ids (only then, so the schema, prompt and cached
+    replies stay as before when the metric table is off)."""
 
     fields: dict[str, Any] = {
         code: (
@@ -91,8 +96,13 @@ def analysis_model(languages: tuple[str, ...]) -> type[QueryAnalysis]:
         for code in languages
     }
     texts = create_model("SearchTexts", __base__=SearchTexts, **fields)
+    extra: dict[str, Any] = (
+        {"metrics": (list[str], Field(description="Metric ids the answer needs"))}
+        if metrics
+        else {}
+    )
     model: type[QueryAnalysis] = create_model(
-        "QueryAnalysis", __base__=QueryAnalysis, searches=(texts, ...)
+        "QueryAnalysis", __base__=QueryAnalysis, searches=(texts, ...), **extra
     )
     return model
 
@@ -129,6 +139,8 @@ class QueryPlan:
     # year" 0, "last fiscal year" -1); the retriever resolves them from the
     # company's newest filing into `fiscal_years`.
     fiscal_offsets: tuple[int, ...] = ()
+    # Metric ids (`metrics.METRICS`) whose company totals the question needs.
+    metrics: tuple[str, ...] = ()
     source: Literal["llm", "rules"] = "rules"
     notes: tuple[str, ...] = field(default=())
 
@@ -149,7 +161,9 @@ def _languages(corpora: Mapping[str, CorpusProfile]) -> tuple[str, ...]:
     return tuple(sorted({p.language for p in corpora.values()}))
 
 
-def _system_prompt(corpora: Mapping[str, CorpusProfile], today: date) -> str:
+def _system_prompt(
+    corpora: Mapping[str, CorpusProfile], today: date, *, metrics: bool = False
+) -> str:
     languages = _languages(corpora)
     lines = [
         (
@@ -241,6 +255,15 @@ def _system_prompt(corpora: Mapping[str, CorpusProfile], today: date) -> str:
             "('latest', 'gần nhất', 'hiện nay') without naming a period."
         ),
     ]
+    if metrics:
+        lines.append(
+            "- metrics: ids of the company-wide financial figures whose values the "
+            "answer needs, including every input of a ratio or change ('R&D as a "
+            "share of revenue' -> rd_expense, revenue); empty when it needs no "
+            "such value (risks to revenue growth, a segment, product or region "
+            "figure). Ids:"
+        )
+        lines += [f"  - {metric}: {what}" for metric, what in METRICS.items()]
     return "\n".join(lines)
 
 
@@ -249,9 +272,12 @@ def analyze_query(
     corpora: Mapping[str, CorpusProfile],
     chat: ChatModel | None,
     today: date,
+    *,
+    metrics: bool = False,
 ) -> QueryPlan:
     """The plan from the query model, or from rules when there is no model
-    or its reply fails (the reason is kept in `notes`)."""
+    or its reply fails (the reason is kept in `notes`). `metrics`: also ask
+    for metric ids (a metric table is loaded)."""
 
     if chat is None:
         return rule_plan(
@@ -261,8 +287,8 @@ def analyze_query(
         analysis, _ = generate_structured(
             chat,
             [Message.user(question)],
-            analysis_model(_languages(corpora)),
-            ChatOptions(system=_system_prompt(corpora, today)),
+            analysis_model(_languages(corpora), metrics=metrics),
+            ChatOptions(system=_system_prompt(corpora, today, metrics=metrics)),
         )
     except LLMError as error:
         reason = f"query model failed ({type(error).__name__}: {error}): rules"
@@ -405,6 +431,10 @@ def checked_plan(
     model_months = _model_months(question, analysis.filed_months, notes)
     filed = tuple(dict.fromkeys([*model_months, *words.filed_months]))
     kept_years, periods = _filed_scope(years, periods, filed, plan_forms, words)
+    asked_metrics: list[str] = getattr(analysis, "metrics", [])
+    metrics = tuple(dict.fromkeys(m for m in asked_metrics if m in METRICS))
+    if unknown_metrics := sorted(set(asked_metrics) - set(metrics)):
+        notes.append(f"unknown metrics dropped: {unknown_metrics}")
     filed = _with_months(filed, relative)
     return QueryPlan(
         question=question,
@@ -427,6 +457,7 @@ def checked_plan(
         and not (kept_years or periods or filed or relative.offsets),
         filed_months=filed,
         fiscal_offsets=relative.offsets,
+        metrics=metrics,
         source="llm",
         notes=tuple(notes),
     )

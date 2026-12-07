@@ -124,7 +124,7 @@ Code: `scripts/graph_rag/build_layer1.py` (mô hình và quy tắc: `docs/data/g
 | `companies` | 600 | 500 công ty trong universe + 100 CIK đồng đăng ký; lịch tài chính mỗi CIK |
 | `members` | 24.382 | 21.985 `entity`; 175 vùng địa lý chuẩn dùng chung (mã quốc gia/bang), còn lại riêng từng công ty |
 | `company_members` (cạnh) | 27.008 | 24.399 cạnh tới node `entity` |
-| `metric_values` | 505.074 | 261.902 tổng công ty + 243.172 theo member; 167.128 FY + 337.946 quý |
+| `metric_values` | 526.386 (35 chỉ tiêu; 505.074 với 32 chỉ tiêu ban đầu) | 278.821 tổng công ty + 247.565 theo member; 173.513 FY + 352.873 quý |
 | `filing_events` | 40.891 | 25 loại item 8-K, 30.754 filing |
 | `filing_references` | 17.941 | khớp số đo ở 4.1 |
 | `co_registrants` | 102 | 52 công ty nộp; 4.1 đếm 224 theo cách khác (có cả cặp hai chiều) |
@@ -134,7 +134,7 @@ Cạnh theo loại (cạnh tới `entity` / tổng / số công ty): SELLS 4.763
 So với dự kiến 4.2: node member 24.382 (dự kiến ~18.000 member trong ~60.000 node gồm cả filing); cạnh công ty → member 27.008. Phần chênh là ba trục thêm vào (Investee, LegalEntity, Counterparty: 7.872 cạnh). Gộp tên đổi qua các năm (`GoogleCloudMember` → `GoogleCloudSegmentMember`, `Zynga` → `ZyngaInc`) làm số phân khúc giảm từ 3.341 xuống 3.072.
 
 **Kiểm tra (audit, chạy cuối mỗi lần build): 0 FAIL.**
-- PASS: khóa duy nhất ở cả 7 bảng; không cạnh mồ côi; 505.074/505.074 giá trị khớp fact Silver gốc (giá trị, concept, kỳ).
+- PASS: khóa duy nhất ở cả 7 bảng; không cạnh mồ côi; mọi giá trị khớp fact Silver gốc (giá trị, concept, kỳ), cả sau khi thêm 3 chỉ tiêu ở §8.6.
 - WARN `fiscal_calendar`: 99/9.787 filing 10-K/10-Q (1,01%; ngưỡng FAIL 2%) có nhãn kỳ khác nhãn DEI của chính filer. Đã soi từng công ty: đều là lỗi khai báo của filer (Berkley, PPL, Mettler ghi năm lùi; Disney, Dell, BXP ghi "FY" trong 10-Q; Seagate ghi FY2027 cho năm 2025). Riêng Ferguson đổi tháng kết thúc năm (7 → 12): 2 filing.
 - Độ phủ năm tài chính gần nhất của 500 công ty: revenue 98,2%, net income 99,6%, total assets 99,6%. Thiếu revenue 9 công ty, đều do dữ liệu nguồn: 4 ngân hàng không tag tổng doanh thu (Fifth Third, Regions, Truist, Synchrony); APA và Vivmark dùng concept riêng; L3Harris tag doanh thu cả năm FY2025 bằng context quý 4 ngay trong 10-K; ExxonMobil Holdings và Honeywell Aerospace là pháp nhân mới, chưa nộp 10-K.
 
@@ -329,6 +329,28 @@ Thêm vào v2 (cùng chia dev/test theo hash; chỉ sửa theo dev), khoảng 12
 | Dựng lớp 1 | – | ~10–15 phút | Truy vấn đo hết ~10 phút |
 | Nạp Neo4j từ Gold | – | < 10 phút | ~0,5 tr cạnh |
 | Token lớp 2 (lõi, tắt suy luận) | – | vào ~0,3 tỷ, ra ~0,13 tỷ | 296 nghìn chunk × (1.000 vào, ~450 ra); bật suy luận như pilot: ra ~1,24 tỷ |
+
+### 8.6 Bước 2: công cụ chỉ tiêu (Thực tế, 07/12/2026; eval chưa chạy)
+
+- **Đã làm:**
+  - Query model trả thêm `metrics` (mã trong 35 chỉ tiêu lớp 1; 3 chỉ tiêu `operating_expenses`, `accounts_receivable`, `inventory` thêm sau khi soát câu dev). Trường này chỉ có khi bật `--metrics-gold-dir`, nên prompt và cache của mốc native giữ nguyên.
+  - Retriever lấy số tổng công ty từ `graph_rag.metric_values`, mỗi công ty một passage, đặt trước đoạn văn native. Generator không đổi.
+  - Chi tiết: `docs/data/native_rag_model.md` §7 bước 8.
+- **Kiểm trên Gold thật (Đo):**
+  - Nạp bảng 1,9 s, 261.902 dòng.
+  - Ô đáp án của câu dev calc/ranking/false_premise: 146/146 tổ hợp công ty × chỉ tiêu × kỳ có trong bảng.
+  - 5 tổ hợp cần chỉ tiêu ngoài danh sách: `OperatingExpenses`, `AccountsReceivableNetCurrent`, `InventoryNet`.
+  - Spot-check đúng: NVIDIA FY2025 revenue 130,497 tỷ USD; Apple FY2024 391,035 tỷ USD.
+  - Thêm `operating_expenses` (`OperatingExpenses`, dự phòng `OperatingCostsAndExpenses`; không lấy `CostsAndExpenses` vì gồm giá vốn, không lấy `NoninterestExpense` của ngân hàng), `accounts_receivable` (`AccountsReceivableNetCurrent`, dự phòng `ReceivablesNetCurrent`), `inventory` (`InventoryNet`). Chọn theo số công ty có mỗi concept trong 10-K (498 công ty): 120 + 22, 324 + 58, 296.
+  - Dựng lại lớp 1: audit 0 FAIL, 1 WARN như cũ. Độ phủ: accounts_receivable 387 công ty, inventory 302, operating_expenses 145. Ô đáp án dev: 157/157; số của 5 câu dùng chỉ tiêu mới khớp đáp án.
+- **Chạy thử bằng model thật, chưa có native** (10 câu dev, danh bạ công ty tạm từ bộ câu hỏi): 6 câu ranking/so sánh/calc/numeric/false_premise trả lời đúng; một câu 8-K đúng là không có passage số liệu; một câu nhận nhầm Discovery thành Disney do danh bạ tạm. Một câu false_premise thiếu số năm trước để bác tiền đề; đã sửa: mỗi kỳ được hỏi kèm cùng kỳ năm trước. Một câu lũy kế 6 tháng: generator báo thiếu số, không lấy nhầm số quý.
+- **Chưa có:** số lũy kế 6/9 tháng (4/13 câu numeric dev hỏi kiểu này) và số theo member.
+- **Review độc lập, đã sửa:**
+  - Prompt của query model bị đổi cả khi tắt metrics.
+  - Số dư Q4 tài chính bị báo thiếu, dù có dòng instant cuối năm (gắn nhãn FY).
+  - Hỏi theo dương lịch cả năm lẫn quý thì mất dòng FY.
+  - Khi phải cắt dòng, công ty thứ hai có thể mất hết dòng; nay chia đều giới hạn 60 dòng cho các công ty.
+- **Eval dev v2** (native và kết hợp, cùng server, cùng ngày): chờ Qdrant 500 công ty và Kaggle.
 
 ## 9. Lộ trình và tài nguyên
 

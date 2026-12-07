@@ -1140,3 +1140,27 @@ def test_checked_plan_years_from_the_question(
     latest = _analysis(fiscal_years=[], fiscal_periods=[], wants_latest=True)
     plan = checked_plan("Apple's latest 10-K on the 2024 election?", latest, CORPORA)
     assert plan.fiscal_years == () and plan.wants_latest
+
+
+def test_checked_plan_keeps_known_metrics_only() -> None:
+    analysis = analysis_model(("en",), metrics=True).model_validate(
+        _analysis().model_dump()
+        | {"metrics": ["rd_expense", "revenue", "ebitda", "revenue"]}
+    )
+    plan = checked_plan(
+        "What share of Apple's 2024 revenue went to R&D?", analysis, CORPORA
+    )
+    assert plan.metrics == ("rd_expense", "revenue")
+    assert "unknown metrics dropped: ['ebitda']" in plan.notes
+    assert rule_plan("Apple revenue 2024", CORPORA).metrics == ()
+
+
+def test_metric_ids_asked_only_with_a_metric_table() -> None:
+    off = strict_json_schema(analysis_model(("en",)))
+    on = strict_json_schema(analysis_model(("en",), metrics=True))
+    assert "metrics" not in off["properties"] and "metrics" in on["required"]
+    chat = FakeChat([reply(_analysis().model_dump_json())] * 2)
+    analyze_query("q", CORPORA, chat, TODAY)
+    analyze_query("q", CORPORA, chat, TODAY, metrics=True)
+    prompts = [(options.system if options else "") or "" for _, options in chat.calls]
+    assert "- metrics:" not in prompts[0] and "- rd_expense:" in prompts[1]

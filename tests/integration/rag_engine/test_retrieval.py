@@ -15,6 +15,7 @@ from src.llm import LLMResponseError, RerankResult
 from src.rag_engine.embedding.pipeline import run_native_rag_embeddings
 from src.rag_engine.indexing.pipeline import LoadRequest, run_qdrant_load
 from src.rag_engine.indexing.qdrant_store import SEC_FILINGS, switch_alias
+from src.rag_engine.retrieval.metrics import MetricTable
 from src.rag_engine.retrieval.query import QueryAnalysis
 from src.rag_engine.retrieval.retriever import (
     Models,
@@ -158,7 +159,10 @@ def _analysis(**overrides: Any) -> str:
         "wants_latest": False,
         "period_basis": "fiscal",
     }
-    return QueryAnalysis.model_validate(values | overrides).model_dump_json()
+    return json.dumps(
+        QueryAnalysis.model_validate(values | overrides).model_dump(mode="json")
+        | {k: v for k, v in overrides.items() if k == "metrics"}
+    )
 
 
 @dataclass
@@ -181,6 +185,7 @@ def _retrieve(
     reranker: Any = None,
     settings: RetrieverSettings | None = None,
     today: date = TODAY,
+    metrics: MetricTable | None = None,
 ) -> RetrievalResult:
     if analysis is not None and not json.loads(analysis)["searches"]:
         # The schema requires an English text; the question is English.
@@ -188,7 +193,7 @@ def _retrieve(
     chat = FakeChat([reply(analysis)]) if analysis is not None else None
     retriever = Retriever(
         client,
-        Models(FakeEmbedder(), chat, reranker or FakeReranker()),
+        Models(FakeEmbedder(), chat, reranker or FakeReranker(), metrics),
         settings=settings or RetrieverSettings(min_results=1),
         today=today,
     )
@@ -477,3 +482,36 @@ def test_fiscal_year_offsets_follow_each_company_calendar(client: QdrantClient) 
     )
     assert result.plan.fiscal_years == (2024,)
     assert {p.cik for p in result.passages} == {BETA}
+
+
+def test_metric_values_go_before_text_passages(client: QdrantClient) -> None:
+    table = MetricTable.from_rows(
+        [
+            {
+                "cik": ALPHA,
+                "member_id": None,
+                "metric": "revenue",
+                "fiscal_year": 2024,
+                "fiscal_period": "FY",
+                "period_start": date(2024, 1, 1),
+                "period_end": date(2024, 12, 31),
+                "value": 1_250_000_000.0,
+                "unit": "USD",
+                "concept": "Revenues",
+                "value_first_reported": 1_250_000_000.0,
+                "filings": 1,
+                "source_fact_id": "sec:0000000001-25-000001:xbrl:fact:1",
+                "source_filing_id": "sec:0000000001-25-000001",
+            }
+        ]
+    )
+    question = "What was Alpha's revenue in fiscal 2024?"
+    asked = _analysis(fiscal_years=[2024], metrics=["revenue"])
+    with_metrics = _retrieve(client, question, asked, metrics=table)
+    first, *text = with_metrics.passages
+    assert first.corpus == "xbrl_metrics" and first.chunk_ids == ()
+    assert "1,250,000,000" in first.text
+    plain = _retrieve(client, question, asked)
+    assert [p.chunk_ids for p in text] == [p.chunk_ids for p in plain.passages]
+    unasked = _retrieve(client, question, _analysis(fiscal_years=[2024]), metrics=table)
+    assert unasked.passages == plain.passages

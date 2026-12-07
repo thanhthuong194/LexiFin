@@ -15,7 +15,10 @@
    (larger when the user asks for the latest).
 7. Top k, at least an equal share per compared company, grown into passages
    within a token budget (`expand`).
-Online, only Qdrant and the model servers are read; Gold is for rebuilds.
+8. When the question asks for metrics of named companies and a metric table
+   is given, their exact XBRL values go before the text passages (`metrics`).
+Online, Qdrant, the model servers and the metric table (read from Gold once)
+are read.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from src.rag_engine.retrieval.companies import Company, CompanyIndex
 from src.rag_engine.retrieval.corpora import CORPORA, CorpusProfile
 from src.rag_engine.retrieval.dedup import dedupe
 from src.rag_engine.retrieval.expand import ExpandSettings, Passage, expand
+from src.rag_engine.retrieval.metrics import MetricRequest, MetricTable
 from src.rag_engine.retrieval.query import QueryPlan, analyze_query
 from src.rag_engine.retrieval.search import (
     Hit,
@@ -156,11 +160,13 @@ def _params(client: QdrantClient, collection: str) -> models.SearchParams:
 
 @dataclass(frozen=True)
 class Models:
-    """Model servers retrieval calls; only the embedder is required."""
+    """Model servers retrieval calls, and the metric table it reads; only the
+    embedder is required."""
 
     embedder: EmbeddingModel
     chat: ChatModel | None = None
     reranker: Reranker | None = None
+    metrics: MetricTable | None = None
 
 
 class Retriever:
@@ -173,6 +179,7 @@ class Retriever:
         today: date | None = None,
     ) -> None:
         self.client = client
+        self.metrics = servers.metrics
         self.embedder = servers.embedder
         self.chat = servers.chat
         self.reranker = servers.reranker
@@ -200,7 +207,9 @@ class Retriever:
         started = time.perf_counter()
         profiles = {name: t.profile for name, t in self.targets.items()}
         today = self.today or datetime.now(UTC).date()
-        plan = analyze_query(question, profiles, self.chat, today)
+        plan = analyze_query(
+            question, profiles, self.chat, today, metrics=self.metrics is not None
+        )
         timings["analyze_s"] = time.perf_counter() - started
         notes = [*plan.notes]
         plan = self._offset_years(plan, today, notes)
@@ -236,6 +245,9 @@ class Retriever:
         )
         passages = self._expand(selected, budget)
         timings["expand_s"] = time.perf_counter() - mark
+        mark = time.perf_counter()
+        passages = self._metric_passages(plan, planned.companies, notes) + passages
+        timings["metrics_s"] = time.perf_counter() - mark
         timings["total_s"] = time.perf_counter() - started
         result = RetrievalResult(
             question=question,
@@ -260,6 +272,24 @@ class Retriever:
             **result.timings,
         )
         return result
+
+    def _metric_passages(
+        self, plan: QueryPlan, companies: Sequence[dict[str, str]], notes: list[str]
+    ) -> list[Passage]:
+        if self.metrics is None or not plan.metrics or not companies:
+            return []
+        named = dict.fromkeys((c["cik"], c["company_name"]) for c in companies)
+        passages, metric_notes = self.metrics.passages(
+            MetricRequest(
+                companies=tuple(named),
+                metrics=plan.metrics,
+                fiscal_years=plan.fiscal_years,
+                fiscal_periods=plan.fiscal_periods,
+                calendar=plan.calendar,
+            )
+        )
+        notes += metric_notes
+        return passages
 
     def _offset_years(
         self, plan: QueryPlan, today: date, notes: list[str]
