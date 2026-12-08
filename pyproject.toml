@@ -1,7 +1,7 @@
 [project]
 name = "lexifin"
 version = "0.1.0"
-description = "SEC filings data platform: immutable Bronze, Iceberg Silver with contracts and an integrity audit"
+description = "SEC filings data platform: immutable Bronze, Iceberg Silver with an integrity audit, Gold RAG and GraphRAG for cited answers"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
@@ -13,19 +13,17 @@ dependencies = [
     "pyiceberg[pyiceberg-core]>=0.12.0",
     "pyarrow>=25.0.1",
     "duckdb>=1.5.6",
-    "sqlalchemy>=2.1.3",
+    "sqlalchemy>=2.1.3",  # PyIceberg SqlCatalog (storage/iceberg.py)
     "lxml>=6.0",
     "arelle-release==2.46.0",
     "zstandard>=0.25.0",
     "qdrant-client>=1.20.0",
-    "pytz>=2026.6",
     "tokenizers>=0.23.3",
     "openai>=3.52.0",
     "anthropic>=2.9.0",
     "google-genai>=3.4.0",
     "ranx>=0.3.21",
     "scikit-learn>=1.9.1",
-    "ragas>=0.4.4",
     "pyahocorasick>=2.3.1",
     "splink>=5.0.0",
     "neo4j>=6.4.1",
@@ -36,11 +34,6 @@ graph = [
     "gliner>=0.2.30",
     "torch>=2.9",
 ]
-
-[tool.uv]
-# instructor (via ragas) caps jiter <0.15; openai >=3.4 needs >=0.16. instructor
-# only uses jiter's stable from_json, so allow the newer jiter.
-override-dependencies = ["jiter>=0.16.0,<1"]
 
 [tool.pytest]
 minversion = "9.0"
@@ -114,7 +107,7 @@ ignore_missing_imports = true
 
 [tool.vulture]
 min_confidence = 60
-ignore_decorators = ["@app.*", "@router.*", "@pytest.fixture"]
+ignore_decorators = ["@pytest.fixture"]
 
 # GLiNER (GraphRAG layer 2 NER) is optional: `uv sync --extra graph`. CPU-only
 # torch, so the extra does not pull CUDA wheels.
