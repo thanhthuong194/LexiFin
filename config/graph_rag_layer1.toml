@@ -86,6 +86,51 @@ pattern = '^(SalesTo)?(Commercial|Residential|Industrial|Wholesale|Retail|Consum
 # Metrics: concepts in priority order (us-gaap), unit and period kind. A
 # concept on a face statement of the filing wins, then concept order, then
 # the latest filing.
+# Listing exchanges (DEI SecurityExchangeName). Arelle lacks the ixt-sec
+# transform, so most values stay cover-page text ("The Nasdaq Stock Market
+# LLC", "New York Stock Exchange"); first matching regex (case-insensitive)
+# gives the DEI code. Values Arelle did normalize are DEI codes already;
+# `name` is the display name. Nasdaq tiers (Global Select…) are one code.
+[[exchanges]]
+code = "NYSEAMER"
+name = "NYSE American"
+pattern = 'NYSE ?(American|MKT)|NYSEAMER'
+
+[[exchanges]]
+code = "NYSEArca"
+name = "NYSE Arca"
+pattern = 'NYSE ?Arca'
+
+[[exchanges]]
+code = "NYSETX"
+name = "NYSE Texas"
+pattern = 'NYSE ?(Texas|TX)'
+
+[[exchanges]]
+code = "CHX"
+name = "NYSE Chicago (Chicago Stock Exchange)"
+pattern = 'Chicago Stock Exchange|NYSE Chicago|^CHX$'
+
+[[exchanges]]
+code = "NYSE"
+name = "New York Stock Exchange"
+pattern = 'New York Stock Exchange|^(The )?NYSE( LLC)?$'
+
+[[exchanges]]
+code = "BX"
+name = "Nasdaq BX"
+pattern = '^BX$|Nasdaq BX'
+
+[[exchanges]]
+code = "NASDAQ"
+name = "Nasdaq Stock Market"
+pattern = 'Nasdaq'
+
+[[exchanges]]
+code = "CboeBZX"
+name = "Cboe BZX Exchange"
+pattern = 'Cboe ?BZX|BATS'
+
 [[metrics]]
 metric = "revenue"
 concepts = ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet", "RevenuesNetOfInterestExpense", "RegulatedAndUnregulatedOperatingRevenue"]

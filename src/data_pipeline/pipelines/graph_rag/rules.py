@@ -24,6 +24,14 @@ UNIT_EXPRESSIONS = {
 }
 
 
+def _regex(pattern: str) -> str:
+    try:
+        re.compile(pattern)
+    except re.error as error:
+        raise ValueError(f"bad regex {pattern!r}: {error}") from error
+    return pattern
+
+
 class _Rule(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -42,11 +50,20 @@ class Role(_Rule):
     @field_validator("pattern")
     @classmethod
     def _compiles(cls, pattern: str) -> str:
-        try:
-            re.compile(pattern)
-        except re.error as error:
-            raise ValueError(f"bad regex {pattern!r}: {error}") from error
-        return pattern
+        return _regex(pattern)
+
+
+class Exchange(_Rule):
+    """A DEI exchange code and the regex (case-insensitive) on the cover-page text."""
+
+    code: str
+    name: str
+    pattern: str
+
+    @field_validator("pattern")
+    @classmethod
+    def _compiles(cls, pattern: str) -> str:
+        return _regex(pattern)
 
 
 class Metric(_Rule):
@@ -60,6 +77,7 @@ class Layer1Rules(_Rule):
     axes: tuple[Axis, ...]
     roles: tuple[Role, ...]
     metrics: tuple[Metric, ...]
+    exchanges: tuple[Exchange, ...]
     # (vocabulary, code) -> display name, for country and US state codes.
     geo_names: dict[tuple[str, str], str]
 
@@ -81,4 +99,7 @@ def load_rules(
     metrics = [metric.metric for metric in rules.metrics]
     if len(set(metrics)) != len(metrics):
         raise ValueError("metric names must be unique")
+    codes = [exchange.code for exchange in rules.exchanges]
+    if len(set(codes)) != len(codes):
+        raise ValueError("exchange codes must be unique")
     return rules

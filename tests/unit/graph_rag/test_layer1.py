@@ -82,8 +82,10 @@ SCHEMAS: dict[str, dict[str, pa.DataType]] = {
         "context_key": _S,
         "unit_key": _S,
         "normalized_value": _S,
+        "raw_value": _S,
         "numeric_value": _S,
         "decimals": _S,
+        "fact_order": _I,
     },
     "xbrl_dimensions": {
         "context_key": _S,
@@ -223,6 +225,7 @@ class World:
         unit: str = "USD",
         decimals: str = "-6",
         namespace: str = US_GAAP,
+        raw: str | None = None,
     ) -> str:
         fact_id = f"{filing_id}:f{self._next()}"
         if context is None:
@@ -236,8 +239,10 @@ class World:
                 "context_key": context,
                 "unit_key": unit,
                 "normalized_value": value,
+                "raw_value": value if raw is None else raw,
                 "numeric_value": None if namespace == DEI else value,
                 "decimals": decimals,
+                "fact_order": self.count,
             }
         )
         return fact_id
@@ -638,4 +643,160 @@ def test_co_registrant_becomes_company_outside_universe(world: World) -> None:
     assert world.query("SELECT cik, is_universe FROM companies ORDER BY cik") == [
         ("1", True),
         ("2", False),
+    ]
+
+
+def test_auditor_and_exchanges_from_dei(world: World) -> None:
+    old = world.filing("1", "10-K", date(2024, 2, 1))
+    new = world.filing("1", "10-K", date(2025, 2, 1))
+    other = world.filing("2", "10-K", date(2025, 2, 1))
+    no_id = world.filing("3", "10-K", date(2025, 2, 1))
+    eight_k = world.filing("1", "8-K", date(2025, 6, 1))
+    for filing, firm_id, name, year in (
+        (old, "42", "ERNST & YOUNG LLP", FY24),
+        (new, "042", "Ernst &  Young LLP", FY25),
+        (other, "42", "Ernst & Young LLP", FY25),
+        (no_id, None, "Small Firm, P.C.", FY25),
+    ):
+        context = world.context(filing, year)
+        for local, value in (("AuditorFirmId", firm_id), ("AuditorName", name)):
+            if value is not None:
+                world.fact(filing, local, value, context=context, namespace=DEI)
+        world.fact(filing, "AuditorLocation", "Seattle", context=context, namespace=DEI)
+    # A code Arelle normalized, raw names it left alone (ixt-sec), junk.
+    for filing, normalized, raw in (
+        (new, "NYSE", "New York Stock Exchange"),
+        (eight_k, None, "The Nasdaq Stock Market LLC"),
+        (eight_k, None, "Nasdaq Global Select Market"),
+        (eight_k, None, "N/A"),
+    ):
+        world.fact(
+            filing,
+            "SecurityExchangeName",
+            normalized,  # type: ignore[arg-type]
+            date(2025, 5, 30),
+            namespace=DEI,
+            raw=raw,
+        )
+    world.run()
+
+    assert world.query(
+        "SELECT member_id, cik, label, axis, vocabulary, display_name, role, local_names"
+        " FROM members ORDER BY member_id"
+    ) == [
+        (
+            "auditor:name:smallfirmpc",
+            None,
+            "Auditor",
+            "AuditorName",
+            "dei",
+            "Small Firm, P.C.",
+            "entity",
+            ["Small Firm, P.C."],
+        ),
+        (
+            "auditor:pcaob:42",
+            None,
+            "Auditor",
+            "AuditorFirmId",
+            "dei",
+            "Ernst & Young LLP",
+            "entity",
+            ["ERNST & YOUNG LLP", "Ernst & Young LLP"],
+        ),
+        (
+            "exchange:NASDAQ",
+            None,
+            "Exchange",
+            "SecurityExchangeName",
+            "dei",
+            "Nasdaq Stock Market",
+            "entity",
+            ["Nasdaq Global Select Market", "The Nasdaq Stock Market LLC"],
+        ),
+        (
+            "exchange:NYSE",
+            None,
+            "Exchange",
+            "SecurityExchangeName",
+            "dei",
+            "New York Stock Exchange",
+            "entity",
+            ["New York Stock Exchange"],
+        ),
+    ]
+    assert world.query(
+        "SELECT cik, member_id, edge, first_period_end, last_period_end, filings"
+        " FROM company_members ORDER BY cik, member_id"
+    ) == [
+        ("1", "auditor:pcaob:42", "AUDITED_BY", FY24[1], FY25[1], 2),
+        ("1", "exchange:NASDAQ", "LISTED_ON", date(2025, 5, 30), date(2025, 5, 30), 1),
+        ("1", "exchange:NYSE", "LISTED_ON", date(2025, 5, 30), date(2025, 5, 30), 1),
+        ("2", "auditor:pcaob:42", "AUDITED_BY", FY25[1], FY25[1], 1),
+        ("3", "auditor:name:smallfirmpc", "AUDITED_BY", FY25[1], FY25[1], 1),
+    ]
+    gold = gold_tables(world.con)  # every column fits its Gold schema
+    assert gold["members"].num_rows == 4
+
+
+def test_several_auditors_pair_by_context_then_order(world: World) -> None:
+    by_context = world.filing("1", "10-K", date(2025, 2, 1))
+    by_order = world.filing("2", "10-K", date(2025, 2, 1))
+    unpaired = world.filing("3", "10-K", date(2025, 2, 1))
+    # One context per firm (co-registrants), IDs listed before names.
+    first, second = world.context(by_context, FY24), world.context(by_context, FY24)
+    for context, local, value in (
+        (first, "AuditorFirmId", "238"),
+        (second, "AuditorFirmId", "42"),
+        (first, "AuditorName", "PricewaterhouseCoopers LLP"),
+        (second, "AuditorName", "Ernst & Young LLP"),
+    ):
+        world.fact(by_context, local, value, context=context, namespace=DEI)
+    context = world.context(by_order, FY24)
+    for local, value in (
+        ("AuditorName", "Deloitte & Touche LLP"),
+        ("AuditorFirmId", "34"),
+        ("AuditorName", "DELOITTE & TOUCHE LLP"),  # same firm, other case
+        ("AuditorName", "KPMG LLP"),
+        ("AuditorFirmId", "185"),
+    ):
+        world.fact(by_order, local, value, context=context, namespace=DEI)
+    context = world.context(unpaired, FY24)
+    for local, value in (
+        ("AuditorFirmId", "34"),
+        ("AuditorFirmId", "185"),
+        ("AuditorName", "KPMG LLP"),
+    ):
+        world.fact(unpaired, local, value, context=context, namespace=DEI)
+    world.run()
+
+    assert world.query(
+        "SELECT cik, member_id, display_name FROM dei_parties ORDER BY cik, member_id"
+    ) == [
+        ("1", "auditor:pcaob:238", "PricewaterhouseCoopers LLP"),
+        ("1", "auditor:pcaob:42", "Ernst & Young LLP"),
+        ("2", "auditor:pcaob:185", "KPMG LLP"),
+        ("2", "auditor:pcaob:34", "Deloitte & Touche LLP"),
+        ("3", "auditor:pcaob:185", None),
+        ("3", "auditor:pcaob:34", None),
+    ]
+
+
+def test_auditor_without_id_takes_the_id_paired_with_its_name(world: World) -> None:
+    for cik, firm_id, name in (
+        ("1", "34", "Deloitte & Touche LLP"),
+        ("2", None, "DELOITTE & TOUCHE LLP"),
+        ("3", None, "Small Firm LLP"),
+    ):
+        filing = world.filing(cik, "10-K", date(2025, 2, 1))
+        context = world.context(filing, FY24)
+        if firm_id is not None:
+            world.fact(filing, "AuditorFirmId", firm_id, context=context, namespace=DEI)
+        world.fact(filing, "AuditorName", name, context=context, namespace=DEI)
+    world.run()
+
+    assert world.query("SELECT cik, member_id FROM company_members ORDER BY cik") == [
+        ("1", "auditor:pcaob:34"),
+        ("2", "auditor:pcaob:34"),
+        ("3", "auditor:name:smallfirmllp"),
     ]

@@ -2,7 +2,8 @@
 
 Model and rules: docs/data/graph_rag_model.md. Member IDs are readable
 strings: `<cik>:<label>:<normalized name>` for company-scoped members,
-`geo:<vocabulary>:<code>` for standard geography shared by all companies.
+`geo:<vocabulary>:<code>` for standard geography shared by all companies,
+`auditor:pcaob:<firm ID>` and `exchange:<DEI code>` for DEI cover-page nodes.
 """
 
 from __future__ import annotations
@@ -35,10 +36,13 @@ COMPANIES_SCHEMA = pa.schema(
 MEMBERS_SCHEMA = pa.schema(
     [
         _field("member_id", pa.string()),
-        _field("cik", pa.string(), nullable=True),  # null for standard geography
+        # null for shared nodes (standard geography, auditors, exchanges)
+        _field("cik", pa.string(), nullable=True),
         _field("label", pa.string()),
         _field("axis", pa.string()),
-        _field("vocabulary", pa.string()),  # country, stpr, srt, us-gaap, extension
+        _field(
+            "vocabulary", pa.string()
+        ),  # country, stpr, srt, us-gaap, extension, dei
         _field("display_name", pa.string()),
         _field("role", pa.string()),  # entity, aggregate, anonymous, class
         _field("local_names", pa.list_(pa.string())),

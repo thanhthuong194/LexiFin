@@ -60,6 +60,7 @@ CREATE OR REPLACE MACRO fiscal_quarter(d, fye_month) AS
 
 _US_GAAP = "http://fasb.org/us-gaap/%"
 _DEI = "http://xbrl.sec.gov/dei/%"
+_SPACES = r"[\s\x{00A0}]+"  # RE2: whitespace and no-break space
 
 
 def connect(
@@ -97,7 +98,7 @@ def register_tables(
 
 
 def register_rules(con: duckdb.DuckDBPyConnection, rules: Layer1Rules) -> None:
-    """The rules as DuckDB tables `axes`, `roles`, `metric_concepts`, `geo_names`."""
+    """The rules as DuckDB tables `axes`, `roles`, `metric_concepts`, `geo_names`, `exchanges`."""
 
     tables = {
         "axes": [axis.model_dump() for axis in rules.axes],
@@ -125,6 +126,10 @@ def register_rules(con: duckdb.DuckDBPyConnection, rules: Layer1Rules) -> None:
         "geo_names": [
             {"vocabulary": vocabulary, "code": code, "name": name}
             for (vocabulary, code), name in rules.geo_names.items()
+        ],
+        "exchanges": [
+            {"priority": i, **exchange.model_dump()}
+            for i, exchange in enumerate(rules.exchanges)
         ],
     }
     schemas = {
@@ -289,6 +294,86 @@ _STEPS: tuple[tuple[str, str], ...] = (
         """,
     ),
     (
+        # Audit firms (10-K DEI AuditorFirmId/AuditorName, required for years
+        # ending after 2021-12-15) and listing exchanges (DEI
+        # SecurityExchangeName on any cover page) of each filing, as nodes
+        # shared by all companies: `auditor:pcaob:<PCAOB firm ID>` and
+        # `exchange:<DEI code>`. A filing may name several firms (auditor
+        # change, co-registrants), each in its own context: IDs and names
+        # (deduped ignoring case and punctuation) pair within a context, in
+        # document order when their counts match, otherwise the ID keeps no
+        # name. A name without an ID takes the ID other filings pair with it,
+        # else `auditor:name:<name>`. Most exchange names stay text (Arelle
+        # lacks the ixt-sec transform): the `exchanges` rules map them to a
+        # code; DEI `NONE` and unmatched text are dropped.
+        "dei_parties",
+        f"""
+        WITH facts AS (
+            SELECT inst.cik, inst.filing_id, inst.filing_date, f.context_key, co.local_name,
+                   f.fact_order, coalesce(c.end_date, c.instant_date) AS period_end, f.normalized_value,
+                   trim(regexp_replace(coalesce(f.normalized_value, f.raw_value), '{_SPACES}', ' ', 'g')) AS value,
+                   trim(regexp_replace(f.raw_value, '{_SPACES}', ' ', 'g')) AS raw
+            FROM xbrl_facts f
+            JOIN xbrl_concepts co ON co.concept_id = f.concept_id
+            JOIN xbrl_contexts c ON c.context_key = f.context_key
+            JOIN inst ON inst.instance_id = f.instance_id
+            WHERE co.namespace_uri LIKE '{_DEI}'
+              AND co.local_name IN ('AuditorFirmId', 'AuditorName', 'SecurityExchangeName')
+        ), audit_filings AS (
+            SELECT cik, filing_id, filing_date, max(period_end) AS period_end
+            FROM facts WHERE local_name <> 'SecurityExchangeName' GROUP BY ALL
+        ), ids AS (
+            SELECT filing_id, context_key, value AS firm_id,
+                   row_number() OVER (PARTITION BY filing_id, context_key ORDER BY min(fact_order), value) AS n
+            FROM facts WHERE local_name = 'AuditorFirmId' AND regexp_matches(value, '^[0-9]+$')
+            GROUP BY filing_id, context_key, value
+        ), names AS (
+            SELECT filing_id, context_key, lower(regexp_replace(value, '[^A-Za-z0-9]', '', 'g')) AS name_key,
+                   arg_min(value, fact_order) AS name,
+                   row_number() OVER (PARTITION BY filing_id, context_key ORDER BY min(fact_order), name_key) AS n
+            FROM facts WHERE local_name = 'AuditorName' AND regexp_matches(value, '[A-Za-z]')
+            GROUP BY filing_id, context_key, name_key
+        ), counts AS (
+            SELECT filing_id, context_key, count(*) FILTER (WHERE kind = 'id') AS n_ids,
+                   count(*) FILTER (WHERE kind = 'name') AS n_names
+            FROM (SELECT filing_id, context_key, 'id' AS kind FROM ids
+                  UNION ALL SELECT filing_id, context_key, 'name' FROM names)
+            GROUP BY ALL
+        ), paired AS (
+            SELECT i.filing_id, CAST(CAST(i.firm_id AS BIGINT) AS VARCHAR) AS firm_id, m.name_key, m.name
+            FROM ids i JOIN counts c USING (filing_id, context_key)
+            LEFT JOIN names m ON m.filing_id = i.filing_id AND m.context_key = i.context_key
+                 AND m.n = i.n AND c.n_ids = c.n_names
+        ), name_ids AS (
+            -- The firm ID most filings pair with a name, for names without one.
+            SELECT name_key, arg_max(firm_id, (n, firm_id)) AS firm_id
+            FROM (SELECT name_key, firm_id, count(*) AS n FROM paired
+                  WHERE name_key IS NOT NULL GROUP BY ALL)
+            GROUP BY name_key
+        ), auditors AS (
+            SELECT filing_id, 'auditor:pcaob:' || firm_id AS member_id, name FROM paired
+            UNION ALL
+            SELECT m.filing_id, coalesce('auditor:pcaob:' || r.firm_id, 'auditor:name:' || m.name_key), m.name
+            FROM names m JOIN counts c USING (filing_id, context_key) LEFT JOIN name_ids r USING (name_key)
+            WHERE c.n_ids = 0
+        ), listings AS (
+            SELECT cik, filing_id, filing_date, period_end, raw,
+                   CASE WHEN normalized_value IS NOT NULL THEN nullif(normalized_value, 'NONE')
+                        ELSE (SELECT e.code FROM exchanges e WHERE regexp_matches(raw, e.pattern, 'i')
+                              ORDER BY e.priority LIMIT 1) END AS code
+            FROM facts WHERE local_name = 'SecurityExchangeName'
+        )
+        SELECT a.cik, a.filing_id, a.filing_date, a.period_end, d.member_id, 'Auditor' AS label,
+               CASE WHEN starts_with(d.member_id, 'auditor:pcaob:') THEN 'AuditorFirmId' ELSE 'AuditorName' END AS axis,
+               'AUDITED_BY' AS edge, d.name AS display_name, d.name AS local_name
+        FROM auditors d JOIN audit_filings a USING (filing_id)
+        UNION ALL
+        SELECT l.cik, l.filing_id, l.filing_date, l.period_end, 'exchange:' || l.code, 'Exchange',
+               'SecurityExchangeName', 'LISTED_ON', coalesce(e.name, l.code), l.raw
+        FROM listings l LEFT JOIN exchanges e USING (code) WHERE l.code IS NOT NULL
+        """,
+    ),
+    (
         "members",
         """
         WITH labels AS (
@@ -308,6 +393,18 @@ _STEPS: tuple[tuple[str, str], ...] = (
         FROM member_latest m
         LEFT JOIN geo_names g ON g.vocabulary = m.vocabulary AND g.code = m.latest_member
         LEFT JOIN labels l ON l.concept_id = m.latest_concept_id
+        UNION ALL
+        -- Display name: the name the most filings use for the node.
+        SELECT d.member_id, NULL, any_value(d.label), any_value(d.axis), 'dei',
+               coalesce(any_value(n.display_name), 'PCAOB firm ' || replace(d.member_id, 'auditor:pcaob:', '')),
+               'entity',
+               coalesce(list(DISTINCT d.local_name ORDER BY d.local_name) FILTER (WHERE d.local_name IS NOT NULL), [])
+        FROM dei_parties d
+        LEFT JOIN (SELECT member_id, arg_max(display_name, (n, display_name)) AS display_name
+                   FROM (SELECT member_id, display_name, count(DISTINCT filing_id) AS n FROM dei_parties
+                         WHERE display_name IS NOT NULL GROUP BY ALL)
+                   GROUP BY member_id) n USING (member_id)
+        GROUP BY d.member_id
         """,
     ),
     (
@@ -316,6 +413,10 @@ _STEPS: tuple[tuple[str, str], ...] = (
         SELECT cik, member_id, any_value(edge) AS edge, min(period_end) AS first_period_end,
                max(period_end) AS last_period_end, count(DISTINCT filing_id) AS filings
         FROM key_dims GROUP BY cik, member_id
+        UNION ALL
+        SELECT cik, member_id, any_value(edge), min(period_end), max(period_end),
+               count(DISTINCT filing_id)
+        FROM dei_parties GROUP BY cik, member_id
         """,
     ),
     (
