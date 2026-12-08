@@ -64,6 +64,42 @@ timeout_s = 300
 # Free tier; 2 calls per answer (correctness, faithfulness).
 requests_per_minute = 5
 
+# GraphRAG layer 2 (docs/plans/graphrag_layer2_spec.md), pipeline order:
+# screen -> extract -> verify.
+
+# Step 4, cheap tier: screens every candidate pair before chat.extract.
+# vLLM on Kaggle; dropped if pilot 3a does not choose NuExtract.
+[chat.screen]
+provider = "openai_compat"
+model = "numind/NuExtract-2.0-4B"
+max_tokens = 1024
+temperature = 0.0
+
+# Step 4, LLM tier: relation per hard candidate pair, with quote and
+# qualifiers; also names risk-taxonomy clusters. Groq (Cerebras: add
+# served_model = "gpt-oss-120b"); the cache ignores served_model.
+[chat.extract]
+provider = "openai_compat"
+model = "openai/gpt-oss-120b"
+# Replies average ~550 tokens; Groq counts max_tokens against its 8k/min.
+max_tokens = 2048
+temperature = 0.0
+effort = "low"
+timeout_s = 120
+# Groq free tier: 8k tokens/min, 1000 requests/day; a call is ~5k tokens.
+requests_per_minute = 1
+
+# Steps 5-6: does the quote state the claim; ambiguous entity pairs. Another
+# family than chat.extract. vLLM on Kaggle (2x T4), thinking off: a yes/no
+# answer with a one-line reason.
+[chat.verify]
+provider = "openai_compat"
+model = "Qwen/Qwen3-8B"
+max_tokens = 1024
+temperature = 0.0
+timeout_s = 120
+options = { chat_template_kwargs = { enable_thinking = false } }
+
 
 # ----------------------------------------------------------- embedding ----
 

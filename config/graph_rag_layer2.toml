@@ -1,0 +1,263 @@
+# GraphRAG layer 2 schema and input rules (docs/plans/graphrag_layer2_spec.md).
+# Relation types are the output of docs/plans/graphrag_layer2_schema_derivation.md:
+# `sources` lists the derivation rows that generate each type. Any edit here
+# changes the extractor version (claims are extracted again).
+
+# Sentences on each side of a mention that still pair with it (0 = same sentence).
+pair_window_sentences = 1
+
+[sections]
+# Every text chunk of these section topics (native_rag section_topics.py).
+core = [
+    "business",
+    "risk_factors",
+    "legal_proceedings",
+    "8k_event",
+    "properties",
+    "cybersecurity",
+    "signatures",
+    "governance",
+]
+# Only chunks matching some relation's `keywords` (case-insensitive regex).
+filtered = ["financial_statements", "mdna", "ex99"]
+
+[screen]
+# GLiREL best-score routing (spec §4 step 4). Pilot calibration (2026-12-08,
+# 74 units, 485 pairs, scripts/graph_rag/calibrate_screen.py): below 0.1
+# drops 33% of pairs and 8% of LLM relations; high scores agree with the LLM
+# only 33-67%, so no pair skips the LLM (keep_above = 1).
+drop_below = 0.1
+keep_above = 1.0
+
+[[node_types]]
+name = "Company"
+description = "Any organization: public or private company, government body, bank, fund, university."
+
+[[node_types]]
+name = "Person"
+description = "A named individual."
+
+[[node_types]]
+name = "Product"
+description = "A named product, service, brand or platform."
+
+[[node_types]]
+name = "Geography"
+description = "A country, US state, region or city."
+
+[[node_types]]
+name = "RiskCategory"
+description = "A code of the risk taxonomy (config/graph_rag_risk_taxonomy.toml)."
+
+[[node_types]]
+name = "Agreement"
+description = "A named or described contract: credit agreement, indenture, supply, license, merger, collaboration agreement."
+
+[[node_types]]
+name = "LegalCase"
+description = "A lawsuit, investigation, arbitration or bankruptcy proceeding."
+
+[[node_types]]
+name = "Segment"
+description = "A reportable segment of the filer (layer-1 member IDs only)."
+
+[[relations]]
+name = "CUSTOMER_OF"
+subject = ["Company"]
+object = ["Company"]
+qualifiers = ["kind", "revenue_share"]
+definition = "Subject buys goods or services from object (object sells to subject)."
+example = "Sales to Apple accounted for 18% of our revenue. -> Apple CUSTOMER_OF filer, revenue_share=18%"
+counterexample = "We compete with Apple in smartphones. (COMPETES_WITH, not CUSTOMER_OF)"
+keywords = ['accounted for (approximately )?\d+(\.\d+)?% of', 'largest customers?', 'significant customers?', 'major customers?']
+sources = ["K101c1i-b", "K101c1iv", "K601b10", "8K-1.01", "A275-10-50-18", "A280-10-50-42", "A205-20-50-4A"]
+
+[[relations]]
+name = "SUPPLIER_OF"
+subject = ["Company"]
+object = ["Company"]
+qualifiers = ["supplies"]
+definition = "Subject supplies goods, components or services to object."
+example = "TSMC manufactures substantially all of our GPUs. -> TSMC SUPPLIER_OF filer, supplies=GPUs (manufacturing)"
+counterexample = "We sell Kindle devices. (filer OFFERS Kindle, not SUPPLIER_OF)"
+keywords = ['sole[- ]source', 'single[- ]source', 'suppliers? (such as|including)', 'contract manufactur', 'purchase obligations? (with|to)']
+sources = ["K101c1iiiA", "K601b10", "8K-1.01", "A275-10-50-18", "A440", "A205-20-50-4A"]
+
+[[relations]]
+name = "COMPETES_WITH"
+subject = ["Company"]
+object = ["Company"]
+symmetric = true
+qualifiers = ["market"]
+definition = "Subject and object compete in a market the text names or implies."
+example = "Our competitors in cloud services include Amazon and Google. -> filer COMPETES_WITH Amazon, market=cloud services"
+counterexample = "We partner with Google on search distribution. (PARTY_TO an agreement, not COMPETES_WITH)"
+keywords = ['compet(e|itors?|ition) (with|include|including|such as)']
+sources = ["K101c1ii"]
+
+[[relations]]
+name = "ACQUIRED"
+subject = ["Company"]
+object = ["Company", "Segment", "Product"]
+qualifiers = ["date", "amount", "counterparty", "status"]
+definition = "Subject acquired (status=completed) or agreed to acquire (status=pending) object."
+example = "On March 1, 2024 we completed the acquisition of Ansys for $35 billion. -> filer ACQUIRED Ansys, status=completed"
+counterexample = "We acquired property and equipment. (no identifiable entity)"
+keywords = ['acqui(red|sition of|re)', 'merger (with|agreement)', 'business combination']
+sources = ["K101a", "K601b2", "8K-1.01", "8K-2.01", "8K-9.01", "SX3-05", "A805-10-50-2"]
+
+[[relations]]
+name = "DIVESTED"
+subject = ["Company"]
+object = ["Company", "Segment", "Product"]
+qualifiers = ["date", "amount", "counterparty", "status"]
+definition = "Subject sold, spun off or agreed to dispose of object."
+example = "We completed the sale of our Mobility business to Bain Capital. -> filer DIVESTED Mobility business, counterparty=Bain Capital"
+counterexample = "We discontinued a product line. (no counterparty or entity sold; not DIVESTED unless a business is disposed of)"
+keywords = ['divest', 'spin[- ]?off', 'sale of (our|the|its) .{0,40}(business|segment|subsidiary)', 'discontinued operations']
+sources = ["K101a", "K601b2", "8K-2.01", "A205-20-50-1"]
+
+[[relations]]
+name = "SUBSIDIARY_OF"
+subject = ["Company"]
+object = ["Company"]
+qualifiers = ["jurisdiction", "kind"]
+definition = "Subject is a subsidiary (or consolidated VIE, kind=vie) of object."
+example = "Microsoft Ireland Operations Limited, a wholly owned subsidiary -> it SUBSIDIARY_OF filer"
+counterexample = "An equity-method investee (INVESTS_IN, not SUBSIDIARY_OF)"
+keywords = ['wholly[- ]owned subsidiar', 'variable interest entit']
+sources = ["K601b21", "A810-10-50"]
+
+[[relations]]
+name = "LENDER_TO"
+subject = ["Company"]
+object = ["Company"]
+qualifiers = ["facility", "amount", "status"]
+definition = "Subject lends to object or is agent/arranger of a facility object borrows under."
+example = "We entered into a $5 billion revolving credit agreement with JPMorgan Chase Bank, as administrative agent. -> JPMorgan Chase Bank LENDER_TO filer"
+counterexample = "We issued senior notes. (no lender named; the trustee is PARTY_TO the indenture)"
+keywords = ['credit (agreement|facility)', 'term loan', 'administrative agent', 'commercial paper', 'revolving']
+sources = ["8K-1.01", "8K-2.03a", "8K-2.04", "K303", "K601b10", "F10Q-II3", "A275-10-50-18", "A470"]
+
+[[relations]]
+name = "OFFICER_OF"
+subject = ["Person"]
+object = ["Company"]
+qualifiers = ["title", "start", "end", "status"]
+definition = "Subject is or was (status=past) an executive officer or employee in a named role at object."
+example = "Amy Hood, Executive Vice President and Chief Financial Officer -> Amy Hood OFFICER_OF filer, title=Executive Vice President and Chief Financial Officer"
+counterexample = "Our CEO is responsible for strategy. (no name)"
+keywords = ['chief (executive|financial|operating|accounting) officer', 'executive vice president', 'appointed']
+sources = ["K401ab", "K401e1", "K402", "K407e4", "K408a", "F10K-GI-D", "8K-5.02b", "8K-5.02c"]
+
+[[relations]]
+name = "DIRECTOR_OF"
+subject = ["Person"]
+object = ["Company"]
+qualifiers = ["start", "end", "status", "committee"]
+definition = "Subject is or was a member of object's board of directors."
+example = "/s/ Reed Hastings, Director -> Reed Hastings DIRECTOR_OF filer"
+counterexample = "Directors may be indemnified. (no name)"
+keywords = ['board of directors', 'elected .{0,30}director']
+sources = ["K401ab", "K401e2", "K407a,c3,d4-5", "K408a", "F10K-GI-D", "8K-5.02b", "8K-5.02d", "8K-5.07"]
+
+[[relations]]
+name = "OFFERS"
+subject = ["Company"]
+object = ["Product"]
+qualifiers = []
+definition = "Subject sells or provides the named product, service or platform."
+example = "Our products include iPhone, Mac and iPad. -> filer OFFERS iPhone"
+counterexample = "We use Microsoft Azure for hosting. (filer is a customer of Microsoft); The Company issues Commercial Paper. (financing, not a product)"
+keywords = []
+sources = ["K101c1i-a"]
+
+[[relations]]
+name = "OPERATES_IN"
+subject = ["Company"]
+object = ["Geography"]
+qualifiers = ["kind"]
+definition = "Subject has operations, properties or reserves in object (kind=operations|property|reserves)."
+example = "We own data centers in Ireland and Singapore. -> filer OPERATES_IN Ireland, kind=property"
+counterexample = "Demand in China may decline. (a market risk, not a stated operation)"
+keywords = []
+sources = ["K102", "K1200", "K1300", "A275-10-50-18"]
+
+[[relations]]
+name = "PARTY_TO"
+subject = ["Company", "Person"]
+object = ["Agreement", "LegalCase"]
+qualifiers = ["role", "kind", "status"]
+definition = "Subject is a party to object: counterparty, licensor, licensee, trustee, underwriter, plaintiff, defendant."
+example = "The FTC filed a lawsuit against Amazon in the Western District of Washington. -> FTC PARTY_TO the lawsuit, role=plaintiff"
+counterexample = "We are subject to various legal proceedings. (no identifiable case)"
+keywords = ['lawsuit', 'complaint (was )?filed', 'class action', 'indenture', 'license agreement', 'collaboration agreement', 'joint development']
+sources = ["K101c1iiiB", "K103a", "K103c1", "K103c2", "K103c3", "K202b10", "K601b4", "K601b10", "K701", "8K-1.01", "8K-1.02", "8K-1.03", "8K-5.02d", "A450-20-50", "A808-10-50-1"]
+
+[[relations]]
+name = "REGULATED_BY"
+subject = ["Company"]
+object = ["Company"]
+qualifiers = ["kind"]
+definition = "A named government body or regulator oversees, licenses, investigates, or imposes rules or restrictions on the subject (FDA, FTC, European Commission, the U.S. government)."
+example = "The European Commission designated Windows and LinkedIn as core platform services under the Digital Markets Act. -> Microsoft REGULATED_BY European Commission, kind=designation"
+counterexample = "Reports filed with the SEC; shares listed on Nasdaq. (routine filing or listing, every filer has it); We are subject to extensive government regulation. (no named regulator)"
+keywords = ['regulator', 'antitrust', 'export control', 'consent decree', 'license requirement', '\b(FDA|FTC|FCC|FERC|EPA|DOJ)\b']
+sources = ["K101c2i", "K103a", "K103c3"]
+
+[[relations]]
+name = "EXPOSED_TO"
+subject = ["Company"]
+object = ["RiskCategory"]
+item = "text"
+qualifiers = []
+definition = "The text states a risk the filer faces; the object is a risk taxonomy code."
+example = "Our operations depend on a limited number of suppliers in Taiwan. -> filer EXPOSED_TO operations.supply_chain"
+counterexample = "A risk to the industry in general, not stated as the filer's."
+keywords = []
+sources = ["K105", "K101c2i", "K106b", "K305", "8K-1.05"]
+
+[[relations]]
+name = "RELATED_PARTY_OF"
+subject = ["Person", "Company"]
+object = ["Company"]
+qualifiers = ["basis", "transaction", "amount"]
+definition = "Subject is a related party of object (director, officer, family member, >5% holder, investee) with a stated transaction."
+example = "We paid $2 million to a company owned by our director John Doe. -> John Doe RELATED_PARTY_OF filer, basis=director"
+counterexample = "Transactions with subsidiaries are eliminated in consolidation."
+keywords = ['related[- ]part(y|ies)', 'related person']
+sources = ["K404a", "SX4-08k", "A850-10-50-1", "8K-5.02c", "8K-5.02d"]
+
+[[relations]]
+name = "GUARANTEES"
+subject = ["Company"]
+object = ["Agreement", "Company"]
+qualifiers = ["obligation", "amount"]
+definition = "Subject guarantees an obligation of object (or an obligation under object)."
+example = "The notes are fully and unconditionally guaranteed by Alphabet Inc. -> Alphabet Inc. GUARANTEES the notes"
+counterexample = "Product warranties. (not a guarantee of another party's obligation)"
+keywords = ['guarant(ee|eed|or)']
+sources = ["SX13-01", "K601b22", "A460-10-50-4", "8K-2.03b", "K303"]
+
+[[relations]]
+name = "INVESTS_IN"
+subject = ["Company", "Person"]
+object = ["Company"]
+qualifiers = ["kind", "percent"]
+definition = "Subject holds an equity stake in object (kind=equity_method|beneficial_owner|control|vie|private_placement)."
+example = "We hold a 49% interest in OpenAI Global LLC accounted for under the equity method. -> filer INVESTS_IN OpenAI Global LLC, kind=equity_method, percent=49%"
+counterexample = "We invest in marketable securities. (no identifiable investee)"
+keywords = ['equity method', 'equity[- ]method investee', 'joint venture', 'beneficial owner', '\d+(\.\d+)?% (interest|stake|ownership)']
+sources = ["A323-10-50-3", "SX3-09", "K403", "8K-5.01", "K701", "A810-10-50", "K303"]
+
+[[relations]]
+name = "FAMILY_OF"
+subject = ["Person"]
+object = ["Person"]
+symmetric = true
+qualifiers = ["relationship"]
+definition = "Subject and object are family members (spouse, parent, sibling, in-law)."
+example = "Jane Doe, the sister of our CEO John Doe -> Jane Doe FAMILY_OF John Doe, relationship=sister"
+counterexample = "There are no family relationships among our directors. (no relation)"
+keywords = ['family relationships?', '(son|daughter|brother|sister|spouse|wife|husband)[- ](in[- ]law )?of']
+sources = ["K401d", "8K-5.02c"]

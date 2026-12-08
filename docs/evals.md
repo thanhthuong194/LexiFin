@@ -112,7 +112,7 @@ t0077 split table loses its title).
    `--rejudge RUN` judges stored answers again.
 
 Model roles stay in different families: Claude writes questions; the answer
-model (gpt-oss) and the judge (Mistral) must not be Claude.
+model (gpt-oss) and the judge (qwen-3.8-27b) must not be Claude.
 
 ## Writer brief
 

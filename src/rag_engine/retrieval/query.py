@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import calendar as calendar_module
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cache
@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, create_model
 from src.llm import ChatModel, ChatOptions, LLMError, Message, generate_structured
 from src.rag_engine.retrieval.corpora import CorpusProfile
 from src.rag_engine.retrieval.metrics import METRICS
+from src.rag_engine.retrieval.relations import RELATIONS, GraphVocabulary, sic_codes
 
 PERIODS = ("FY", "Q1", "Q2", "Q3", "Q4")
 _MIN_YEAR, _MAX_YEAR = 1990, 2100
@@ -78,12 +79,13 @@ class QueryAnalysis(BaseModel):
 
 @cache
 def analysis_model(
-    languages: tuple[str, ...], *, metrics: bool = False
+    languages: tuple[str, ...], *, metrics: bool = False, relations: bool = False
 ) -> type[QueryAnalysis]:
     """`QueryAnalysis` whose `searches` requires one text per language, so a
     strict schema cannot leave a corpus without its search text; with
-    `metrics`, also the metric ids (only then, so the schema, prompt and cached
-    replies stay as before when the metric table is off)."""
+    `metrics`, also the metric ids, with `relations` the relation kinds, risk
+    codes and SIC codes (only then, so the schema, prompt and cached replies
+    stay as before when the metric table or graph is off)."""
 
     fields: dict[str, Any] = {
         code: (
@@ -101,6 +103,18 @@ def analysis_model(
         if metrics
         else {}
     )
+    if relations:
+        extra |= {
+            "relations": (
+                list[str],
+                Field(description="Relation kinds the answer needs"),
+            ),
+            "risk_codes": (list[str], Field(description="Risk codes asked about")),
+            "sic_codes": (
+                list[str],
+                Field(description="SIC codes of an industry the question names"),
+            ),
+        }
     model: type[QueryAnalysis] = create_model(
         "QueryAnalysis", __base__=QueryAnalysis, searches=(texts, ...), **extra
     )
@@ -141,6 +155,11 @@ class QueryPlan:
     fiscal_offsets: tuple[int, ...] = ()
     # Metric ids (`metrics.METRICS`) whose company totals the question needs.
     metrics: tuple[str, ...] = ()
+    # Relation kinds (`relations.RELATIONS`) read from the graph, risk codes
+    # (of its `RiskCategory` nodes) and SIC prefixes for `exposed_to_risk`.
+    relations: tuple[str, ...] = ()
+    risk_codes: tuple[str, ...] = ()
+    sic_codes: tuple[str, ...] = ()
     source: Literal["llm", "rules"] = "rules"
     notes: tuple[str, ...] = field(default=())
 
@@ -162,7 +181,11 @@ def _languages(corpora: Mapping[str, CorpusProfile]) -> tuple[str, ...]:
 
 
 def _system_prompt(
-    corpora: Mapping[str, CorpusProfile], today: date, *, metrics: bool = False
+    corpora: Mapping[str, CorpusProfile],
+    today: date,
+    *,
+    metrics: bool = False,
+    graph: GraphVocabulary | None = None,
 ) -> str:
     languages = _languages(corpora)
     lines = [
@@ -264,20 +287,40 @@ def _system_prompt(
             "figure). Ids:"
         )
         lines += [f"  - {metric}: {what}" for metric, what in METRICS.items()]
+    if graph is not None:
+        lines.append(
+            "- relations: kinds of relations between companies, people and risks "
+            "the answer needs, read from a graph built from the filings ('who "
+            "supplies Apple' -> suppliers_of; 'directors Apple and Nike share' -> "
+            "people_at_both); empty when it needs none. Kinds:"
+        )
+        lines += [f"  - {kind}: {what}" for kind, what in RELATIONS.items()]
+        lines.append(
+            "- risk_codes: for exposed_to_risk, the risk codes the question asks "
+            "about; empty otherwise. Codes: "
+            + (", ".join(graph.risk_codes) if graph.risk_codes else "none available.")
+        )
+        lines.append(
+            "- sic_codes: for exposed_to_risk, 2-4 digit SIC codes of an industry "
+            "the question restricts companies to (semiconductors -> 3674, banks -> "
+            "602); empty when none."
+        )
     return "\n".join(lines)
 
 
-def analyze_query(
+def analyze_query(  # noqa: PLR0913 - keyword-only optional asks
     question: str,
     corpora: Mapping[str, CorpusProfile],
     chat: ChatModel | None,
     today: date,
     *,
     metrics: bool = False,
+    graph: GraphVocabulary | None = None,
 ) -> QueryPlan:
     """The plan from the query model, or from rules when there is no model
     or its reply fails (the reason is kept in `notes`). `metrics`: also ask
-    for metric ids (a metric table is loaded)."""
+    for metric ids (a metric table is loaded); `graph`: also ask for
+    relation kinds, risk codes and SIC codes (a graph store is given)."""
 
     if chat is None:
         return rule_plan(
@@ -287,14 +330,26 @@ def analyze_query(
         analysis, _ = generate_structured(
             chat,
             [Message.user(question)],
-            analysis_model(_languages(corpora), metrics=metrics),
-            ChatOptions(system=_system_prompt(corpora, today, metrics=metrics)),
+            analysis_model(
+                _languages(corpora), metrics=metrics, relations=graph is not None
+            ),
+            ChatOptions(
+                system=_system_prompt(corpora, today, metrics=metrics, graph=graph)
+            ),
         )
     except LLMError as error:
         reason = f"query model failed ({type(error).__name__}: {error}): rules"
         return rule_plan(question, corpora, notes=(reason[:300],), today=today)
     return with_search_texts(
-        checked_plan(question, analysis, corpora, today), corpora, chat
+        checked_plan(
+            question,
+            analysis,
+            corpora,
+            today,
+            risk_codes=graph.risk_codes if graph else (),
+        ),
+        corpora,
+        chat,
     )
 
 
@@ -371,8 +426,11 @@ def checked_plan(
     analysis: QueryAnalysis,
     corpora: Mapping[str, CorpusProfile],
     today: date | None = None,
+    *,
+    risk_codes: Collection[str] = (),
 ) -> QueryPlan:
-    """Keep only values the corpora know; no corpus left means all of them.
+    """Keep only values the corpora (and the graph: `risk_codes`) know; no
+    corpus left means all of them.
     Periods the model misreads most (partial years, dates, filing months,
     relative years against `today`) are completed from the question's own
     words, and forms the question does not name are dropped."""
@@ -435,6 +493,7 @@ def checked_plan(
     metrics = tuple(dict.fromkeys(m for m in asked_metrics if m in METRICS))
     if unknown_metrics := sorted(set(asked_metrics) - set(metrics)):
         notes.append(f"unknown metrics dropped: {unknown_metrics}")
+    relations, risks, sics = _graph_asks(analysis, risk_codes, notes)
     filed = _with_months(filed, relative)
     return QueryPlan(
         question=question,
@@ -458,9 +517,31 @@ def checked_plan(
         filed_months=filed,
         fiscal_offsets=relative.offsets,
         metrics=metrics,
+        relations=relations,
+        risk_codes=risks,
+        sic_codes=sics,
         source="llm",
         notes=tuple(notes),
     )
+
+
+def _graph_asks(
+    analysis: QueryAnalysis, risk_codes: Collection[str], notes: list[str]
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Known relation kinds, risk codes and well-formed SIC codes."""
+
+    kept: list[tuple[str, ...]] = []
+    for name, known in (("relations", RELATIONS), ("risk_codes", risk_codes)):
+        asked: list[str] = getattr(analysis, name, [])
+        values = tuple(dict.fromkeys(v for v in asked if v in known))
+        if unknown := sorted(set(asked) - set(values)):
+            notes.append(f"unknown {name} dropped: {unknown}")
+        kept.append(values)
+    asked_sics: list[str] = getattr(analysis, "sic_codes", [])
+    sics = sic_codes(asked_sics)
+    if unknown := sorted({s.strip() for s in asked_sics} - set(sics)):
+        notes.append(f"unreadable sic_codes dropped: {unknown}")
+    return kept[0], kept[1], sics
 
 
 def _plan_years(

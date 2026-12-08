@@ -173,6 +173,10 @@ class LLMConfigError(LLMError):
 class LLMProviderError(LLMError):
     """The provider call failed (HTTP error, timeout) after the SDK retries."""
 
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code  # HTTP status when the SDK gives one
+
 
 class LLMResponseError(LLMError):
     """The provider answered, but not with something usable."""

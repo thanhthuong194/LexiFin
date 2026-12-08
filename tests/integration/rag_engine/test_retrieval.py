@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -17,6 +17,7 @@ from src.rag_engine.indexing.pipeline import LoadRequest, run_qdrant_load
 from src.rag_engine.indexing.qdrant_store import SEC_FILINGS, switch_alias
 from src.rag_engine.retrieval.metrics import MetricTable
 from src.rag_engine.retrieval.query import QueryAnalysis
+from src.rag_engine.retrieval.relations import GraphStore
 from src.rag_engine.retrieval.retriever import (
     Models,
     RetrievalResult,
@@ -146,6 +147,9 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> QdrantClient:
     return qdrant
 
 
+_OPTIONAL_ASKS = ("metrics", "relations", "risk_codes", "sic_codes")
+
+
 def _analysis(**overrides: Any) -> str:
     values: dict[str, Any] = {
         "language": "en",
@@ -161,7 +165,7 @@ def _analysis(**overrides: Any) -> str:
     }
     return json.dumps(
         QueryAnalysis.model_validate(values | overrides).model_dump(mode="json")
-        | {k: v for k, v in overrides.items() if k == "metrics"}
+        | {k: v for k, v in overrides.items() if k in _OPTIONAL_ASKS}
     )
 
 
@@ -186,6 +190,7 @@ def _retrieve(
     settings: RetrieverSettings | None = None,
     today: date = TODAY,
     metrics: MetricTable | None = None,
+    graph: GraphStore | None = None,
 ) -> RetrievalResult:
     if analysis is not None and not json.loads(analysis)["searches"]:
         # The schema requires an English text; the question is English.
@@ -193,7 +198,7 @@ def _retrieve(
     chat = FakeChat([reply(analysis)]) if analysis is not None else None
     retriever = Retriever(
         client,
-        Models(FakeEmbedder(), chat, reranker or FakeReranker(), metrics),
+        Models(FakeEmbedder(), chat, reranker or FakeReranker(), metrics, graph),
         settings=settings or RetrieverSettings(min_results=1),
         today=today,
     )
@@ -515,3 +520,70 @@ def test_metric_values_go_before_text_passages(client: QdrantClient) -> None:
     assert [p.chunk_ids for p in text] == [p.chunk_ids for p in plain.passages]
     unasked = _retrieve(client, question, _analysis(fiscal_years=[2024]), metrics=table)
     assert unasked.passages == plain.passages
+
+
+class FakeGraph:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def run(self, template: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+        self.calls.append((template, dict(params)))
+        if template == "risk_codes":
+            return [{"code": "ops.supply"}]
+        return [
+            {
+                "subject_name": "Widget Co",
+                "relation": "SUPPLIER_OF",
+                "object_name": "Alpha Corp",
+                "first_seen": "2023-02-01",
+                "last_seen": "2025-02-01",
+                "filings": 3,
+                "confidence": 0.9,
+                "best_chunk_id": "graph-chunk",
+            }
+        ]
+
+
+def test_graph_passages_go_after_metrics_and_before_text(client: QdrantClient) -> None:
+    table = MetricTable.from_rows(
+        [
+            {
+                "cik": ALPHA,
+                "member_id": None,
+                "metric": "revenue",
+                "fiscal_year": 2024,
+                "fiscal_period": "FY",
+                "period_start": date(2024, 1, 1),
+                "period_end": date(2024, 12, 31),
+                "value": 1_000.0,
+                "unit": "USD",
+                "concept": "Revenues",
+                "value_first_reported": 1_000.0,
+                "filings": 1,
+                "source_fact_id": "f",
+                "source_filing_id": "sec:0000000001-25-000001",
+            }
+        ]
+    )
+    question = "Who supplies Alpha, and what was its fiscal 2024 revenue?"
+    none: dict[str, list[str]] = {"risk_codes": [], "sic_codes": []}
+    asked = _analysis(
+        fiscal_years=[2024], metrics=["revenue"], relations=["suppliers_of"], **none
+    )
+    graph = FakeGraph()
+    result = _retrieve(client, question, asked, metrics=table, graph=graph)
+    metric, relation, *text = result.passages
+    assert metric.corpus == "xbrl_metrics"
+    assert relation.corpus == "graph" and relation.chunk_ids == ("graph-chunk",)
+    assert "Widget Co | SUPPLIER_OF | Alpha Corp" in relation.text
+    assert text and all(p.corpus == "sec_filings" for p in text)
+    assert graph.calls[1] == (
+        "suppliers_of",
+        {"company_id": f"cik:{ALPHA}", "limit": 61},
+    )
+    assert "graph_s" in result.timings
+    plain = _retrieve(client, question, asked, metrics=table)
+    assert [p.chunk_ids for p in text] == [p.chunk_ids for p in plain.passages[1:]]
+    unasked = _analysis(fiscal_years=[2024], metrics=["revenue"], relations=[], **none)
+    without = _retrieve(client, question, unasked, metrics=table, graph=FakeGraph())
+    assert without.passages == plain.passages

@@ -19,6 +19,7 @@ from src.rag_engine.retrieval.query import (
     checked_plan,
     rule_plan,
 )
+from src.rag_engine.retrieval.relations import GraphVocabulary
 from src.rag_engine.retrieval.search import Hit, SearchFilter, Window, qdrant_filter
 from tests.llm_support import FakeChat, reply
 
@@ -1164,3 +1165,38 @@ def test_metric_ids_asked_only_with_a_metric_table() -> None:
     analyze_query("q", CORPORA, chat, TODAY, metrics=True)
     prompts = [(options.system if options else "") or "" for _, options in chat.calls]
     assert "- metrics:" not in prompts[0] and "- rd_expense:" in prompts[1]
+
+
+def test_checked_plan_keeps_known_relations_only() -> None:
+    analysis = analysis_model(("en",), relations=True).model_validate(
+        _analysis().model_dump()
+        | {
+            "relations": ["suppliers_of", "friends_of", "suppliers_of"],
+            "risk_codes": ["ops.supply", "weather"],
+            "sic_codes": ["3674", "semis"],
+        }
+    )
+    plan = checked_plan(
+        "Who supplies Apple?", analysis, CORPORA, risk_codes={"ops.supply"}
+    )
+    assert plan.relations == ("suppliers_of",)
+    assert plan.risk_codes == ("ops.supply",) and plan.sic_codes == ("3674",)
+    assert "unknown relations dropped: ['friends_of']" in plan.notes
+    assert "unknown risk_codes dropped: ['weather']" in plan.notes
+    assert "unreadable sic_codes dropped: ['semis']" in plan.notes
+    assert rule_plan("Who supplies Apple?", CORPORA).relations == ()
+
+
+def test_relations_asked_only_with_a_graph() -> None:
+    off = strict_json_schema(analysis_model(("en",)))
+    on = strict_json_schema(analysis_model(("en",), relations=True))
+    assert off == strict_json_schema(analysis_model(("en",), relations=False))
+    assert "relations" not in off["properties"]
+    assert {"relations", "risk_codes", "sic_codes"} <= set(on["required"])
+    chat = FakeChat([reply(_analysis().model_dump_json())] * 3)
+    analyze_query("q", CORPORA, chat, TODAY)
+    analyze_query("q", CORPORA, chat, TODAY, graph=GraphVocabulary(("ops.supply",)))
+    analyze_query("q", CORPORA, chat, TODAY, graph=None)
+    prompts = [(options.system if options else "") or "" for _, options in chat.calls]
+    assert prompts[0] == prompts[2] and "- relations:" not in prompts[0]
+    assert "- suppliers_of:" in prompts[1] and "Codes: ops.supply" in prompts[1]

@@ -17,8 +17,11 @@
    within a token budget (`expand`).
 8. When the question asks for metrics of named companies and a metric table
    is given, their exact XBRL values go before the text passages (`metrics`).
-Online, Qdrant, the model servers and the metric table (read from Gold once)
-are read.
+9. When the question asks for relations (customers, suppliers, officers…)
+   and a graph store is given, one passage per relation kind and company
+   from the graph goes after the metric passages (`relations`).
+Online, Qdrant, the model servers, the metric table (read from Gold once)
+and the graph store are read.
 """
 
 from __future__ import annotations
@@ -41,6 +44,13 @@ from src.rag_engine.retrieval.dedup import dedupe
 from src.rag_engine.retrieval.expand import ExpandSettings, Passage, expand
 from src.rag_engine.retrieval.metrics import MetricRequest, MetricTable
 from src.rag_engine.retrieval.query import QueryPlan, analyze_query
+from src.rag_engine.retrieval.relations import (
+    GraphStore,
+    GraphVocabulary,
+    RelationRequest,
+    risk_codes,
+)
+from src.rag_engine.retrieval.relations import passages as relation_passages
 from src.rag_engine.retrieval.search import (
     Hit,
     HybridQuery,
@@ -160,13 +170,14 @@ def _params(client: QdrantClient, collection: str) -> models.SearchParams:
 
 @dataclass(frozen=True)
 class Models:
-    """Model servers retrieval calls, and the metric table it reads; only the
-    embedder is required."""
+    """Model servers retrieval calls, and the metric table and graph store it
+    reads; only the embedder is required."""
 
     embedder: EmbeddingModel
     chat: ChatModel | None = None
     reranker: Reranker | None = None
     metrics: MetricTable | None = None
+    graph: GraphStore | None = None
 
 
 class Retriever:
@@ -180,6 +191,11 @@ class Retriever:
     ) -> None:
         self.client = client
         self.metrics = servers.metrics
+        self.graph = servers.graph
+        # Read once: the risk codes the query model may ask the graph for.
+        self.vocabulary = (
+            GraphVocabulary(risk_codes(self.graph)) if self.graph is not None else None
+        )
         self.embedder = servers.embedder
         self.chat = servers.chat
         self.reranker = servers.reranker
@@ -208,7 +224,12 @@ class Retriever:
         profiles = {name: t.profile for name, t in self.targets.items()}
         today = self.today or datetime.now(UTC).date()
         plan = analyze_query(
-            question, profiles, self.chat, today, metrics=self.metrics is not None
+            question,
+            profiles,
+            self.chat,
+            today,
+            metrics=self.metrics is not None,
+            graph=self.vocabulary,
         )
         timings["analyze_s"] = time.perf_counter() - started
         notes = [*plan.notes]
@@ -246,8 +267,12 @@ class Retriever:
         passages = self._expand(selected, budget)
         timings["expand_s"] = time.perf_counter() - mark
         mark = time.perf_counter()
-        passages = self._metric_passages(plan, planned.companies, notes) + passages
+        metric_passages = self._metric_passages(plan, planned.companies, notes)
         timings["metrics_s"] = time.perf_counter() - mark
+        mark = time.perf_counter()
+        graph_passages = self._graph_passages(plan, planned.companies, notes)
+        timings["graph_s"] = time.perf_counter() - mark
+        passages = metric_passages + graph_passages + passages
         timings["total_s"] = time.perf_counter() - started
         result = RetrievalResult(
             question=question,
@@ -289,6 +314,24 @@ class Retriever:
             )
         )
         notes += metric_notes
+        return passages
+
+    def _graph_passages(
+        self, plan: QueryPlan, companies: Sequence[dict[str, str]], notes: list[str]
+    ) -> list[Passage]:
+        if self.graph is None or not plan.relations:
+            return []
+        named = dict.fromkeys((c["cik"], c["company_name"]) for c in companies)
+        passages, graph_notes = relation_passages(
+            self.graph,
+            RelationRequest(
+                relations=plan.relations,
+                companies=tuple(named),
+                risk_codes=plan.risk_codes,
+                sic_codes=plan.sic_codes,
+            ),
+        )
+        notes += graph_notes
         return passages
 
     def _offset_years(

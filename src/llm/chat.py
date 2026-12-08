@@ -60,7 +60,10 @@ class ChatAdapter(ABC):
         try:
             completion = self._complete(list(messages), resolved)
         except self.sdk_errors as error:
-            raise LLMProviderError(f"{self.provider} {self.model}: {error}") from error
+            raise LLMProviderError(
+                f"{self.provider} {self.model}: {error}",
+                getattr(error, "status_code", None),
+            ) from error
         latency = time.perf_counter() - started
         logger.debug(
             "llm_chat_call",

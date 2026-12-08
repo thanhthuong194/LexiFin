@@ -1,0 +1,230 @@
+# GraphRAG layer 2 risk taxonomy (EXPOSED_TO objects), approved 2026-12-08. From the
+# clustering draft (scripts/graph_rag/draft_risk_taxonomy.py, 2026-12-08:
+# 4,819 risk-factor statements of 500 companies, 80 clusters -> 58 named
+# codes). `from` lists the draft clusters merged into each code; the two
+# catch-all clusters (intense_competition 1,719, litigation_and_compliance
+# 767) are split by meaning.
+
+[[codes]]
+code = "macro.economic_conditions"
+group = "macro"
+title = "Economic conditions"
+definition = "Recession, inflation, weak consumer or business spending, or economic uncertainty reduce demand or raise costs."
+from = ["competition.intense_competition (part)"]
+
+[[codes]]
+code = "macro.rates_currency_commodities"
+group = "macro"
+title = "Interest rates, currencies, commodity prices"
+definition = "Changes in interest rates, foreign exchange rates or commodity and input prices affect results."
+from = ["financial.derivative_hedging (part)", "industry_specific.nitrogen_market_demand"]
+
+[[codes]]
+code = "macro.geopolitics_trade"
+group = "macro"
+title = "Geopolitics and trade restrictions"
+definition = "International operations exposed to conflict, political instability, tariffs, export controls or sanctions."
+from = ["legal_regulatory.export_and_compliance"]
+
+[[codes]]
+code = "macro.catastrophe_pandemic"
+group = "macro"
+title = "Catastrophes and pandemics"
+definition = "Pandemics, natural disasters, extreme weather, terrorism or other catastrophic events disrupt operations or demand."
+from = []
+
+[[codes]]
+code = "market.competition"
+group = "market"
+title = "Competition"
+definition = "Competitors, new entrants or pricing pressure reduce market share, volumes or margins."
+from = ["competition.intense_competition (part)", "competition.data_center_competition", "competition.market_fragmentation"]
+
+[[codes]]
+code = "market.customer_concentration"
+group = "market"
+title = "Customer and product concentration"
+definition = "Revenue depends on a few customers, distributors, partners or products."
+from = ["competition.customer_concentration", "industry_specific.product_concentration"]
+
+[[codes]]
+code = "market.demand_shift"
+group = "market"
+title = "Demand and technology shifts"
+definition = "Changing customer preferences, consumption habits or technologies reduce demand for products or the success of new ones."
+from = ["technology.content_consumption_shift", "competition.market_acceptance"]
+
+[[codes]]
+code = "operations.supply_chain"
+group = "operations"
+title = "Supply chain"
+definition = "Dependence on suppliers, sole sources, manufacturing capacity or logistics; shortages, delays or inventory obsolescence."
+from = ["operations.supply_chain", "operations.contractual_capacity", "operations.ship_construction_delay", "operations.inventory_obsolescence", "operations.airline_transport"]
+
+[[codes]]
+code = "operations.facilities_energy"
+group = "operations"
+title = "Facilities, energy and infrastructure"
+definition = "Disruption, capacity or cost of facilities, leased property, energy supply or physical infrastructure."
+from = ["operations.energy_supply_disruption", "operations.facility_ownership", "operations.real_estate_leases"]
+
+[[codes]]
+code = "operations.product_quality"
+group = "operations"
+title = "Product quality and liability"
+definition = "Defects, recalls, safety issues or product liability claims."
+from = ["legal_regulatory.product_liability"]
+
+[[codes]]
+code = "operations.insurance"
+group = "operations"
+title = "Insurance coverage"
+definition = "Insurance may not cover losses, or its cost or availability may change."
+from = ["financial.insurance_coverage"]
+
+[[codes]]
+code = "technology.cybersecurity"
+group = "technology"
+title = "Cybersecurity"
+definition = "Cyber attacks, breaches or unauthorized access to systems or data."
+from = ["cybersecurity_privacy.cybersecurity_risk", "cybersecurity_privacy.data_breach", "cybersecurity_privacy.infrastructure_data_security"]
+
+[[codes]]
+code = "technology.systems_innovation"
+group = "technology"
+title = "IT systems and innovation"
+definition = "System failures, failed technology transformations, or research and development that does not pay off."
+from = ["technology.transformation_risk"]
+
+[[codes]]
+code = "legal.litigation"
+group = "legal"
+title = "Litigation and investigations"
+definition = "Lawsuits, class actions, government investigations or legal proceedings and their costs or outcomes."
+from = ["legal_regulatory.litigation_and_compliance (part)"]
+
+[[codes]]
+code = "legal.regulation"
+group = "legal"
+title = "Laws and regulation"
+definition = "New or changed laws, regulations, licences or compliance obligations raise costs or restrict the business."
+from = ["legal_regulatory.litigation_and_compliance (part)", "legal_regulatory.operational_and_regulatory_risks", "legal_regulatory.crypto_regulation", "legal_regulatory.energy_legislation", "legal_regulatory.federal_land_regulation", "legal_regulatory.payment_card_compliance"]
+
+[[codes]]
+code = "legal.antitrust"
+group = "legal"
+title = "Antitrust and competition law"
+definition = "Antitrust or competition-law scrutiny, actions or remedies."
+from = ["legal_regulatory.antitrust_employment"]
+
+[[codes]]
+code = "legal.intellectual_property"
+group = "legal"
+title = "Intellectual property"
+definition = "Failure to protect intellectual property, or claims of infringing others' rights."
+from = ["legal_regulatory.intellectual_property_disputes", "legal_regulatory.intellectual_property_and_regulatory_approval"]
+
+[[codes]]
+code = "legal.privacy"
+group = "legal"
+title = "Privacy and data protection law"
+definition = "Privacy and data protection laws (GDPR and similar), data transfer rules and their enforcement."
+from = ["cybersecurity_privacy.data_protection_regulation"]
+
+[[codes]]
+code = "legal.tax"
+group = "legal"
+title = "Tax"
+definition = "Changes in tax law or rates, tax disputes, or the value of deferred tax assets."
+from = ["legal_regulatory.tax_and_litigation", "financial.deferred_tax_assets"]
+
+[[codes]]
+code = "legal.government_contracts"
+group = "legal"
+title = "Government contracts and funding"
+definition = "Dependence on government contracts, budgets or funding decisions."
+from = ["legal_regulatory.government_contract_funding"]
+
+[[codes]]
+code = "financial.debt_liquidity"
+group = "financial"
+title = "Debt, liquidity and credit rating"
+definition = "Indebtedness, refinancing, covenants, credit ratings, holding-company cash needs or access to capital."
+from = ["financial.debt_levels", "financial.leverage_targets", "financial.credit_rating", "financial.cash_distribution_dependency", "financial.holding_company_structure", "financial.bankruptcy_emergence"]
+
+[[codes]]
+code = "financial.impairment_estimates"
+group = "financial"
+title = "Impairments and accounting estimates"
+definition = "Goodwill or asset impairments, reserves and other estimates that may prove wrong."
+from = ["financial.goodwill_impairment", "financial.reserves_estimate"]
+
+[[codes]]
+code = "financial.investments_pensions"
+group = "financial"
+title = "Investments, hedging and pensions"
+definition = "Losses on investments or derivatives, hedging that fails, or pension funding obligations."
+from = ["financial.investment_risk", "financial.pension_plan_investment", "financial.derivative_hedging (part)"]
+
+[[codes]]
+code = "human_capital.key_personnel"
+group = "human_capital"
+title = "Talent and key personnel"
+definition = "Attracting, retaining or losing key executives and skilled employees."
+from = ["human_capital.key_man_insurance"]
+
+[[codes]]
+code = "human_capital.labor_relations"
+group = "human_capital"
+title = "Labor relations and costs"
+definition = "Unions, collective bargaining, strikes or rising labor costs."
+from = ["human_capital.unionized_workforce"]
+
+[[codes]]
+code = "governance.stock_shareholders"
+group = "governance"
+title = "Stock price and shareholder rights"
+definition = "Stock price volatility, dividends or buybacks, control by large holders, anti-takeover or exclusive-forum provisions."
+from = ["governance_stock.stock_price_volatility", "legal_regulatory.forum_provisions"]
+
+[[codes]]
+code = "governance.transactions"
+group = "governance"
+title = "Acquisitions, divestitures and spin-offs"
+definition = "Acquisitions that fail to integrate or deliver, divestitures, spin-offs and their tax or separation risks."
+from = ["legal_regulatory.spin_off"]
+
+[[codes]]
+code = "environment.climate_environmental"
+group = "environment"
+title = "Climate and environment"
+definition = "Climate change, emissions, waste or environmental regulation and liabilities."
+from = ["environment_climate.plastic_waste"]
+
+[[codes]]
+code = "industry.healthcare_reimbursement"
+group = "industry"
+title = "Healthcare reimbursement and approval"
+definition = "Government or private reimbursement, drug pricing, or regulatory approval of medical products."
+from = ["legal_regulatory.reimbursement_policy"]
+
+[[codes]]
+code = "industry.bank_regulation"
+group = "industry"
+title = "Bank capital and lending"
+definition = "Bank capital and liquidity requirements, mortgage and lending market conditions."
+from = ["legal_regulatory.capital_and_liquidity_requirements", "financial.mortgage_originations"]
+
+[[codes]]
+code = "industry.reit_status"
+group = "industry"
+title = "REIT qualification"
+definition = "Failure to qualify or remain qualified as a real estate investment trust."
+from = ["legal_regulatory.reit_qualification"]
+
+[[codes]]
+code = "industry.resource_estimates"
+group = "industry"
+title = "Natural resource reserves"
+definition = "Estimates of oil, gas, mineral or aggregate reserves and access to them."
+from = ["industry_specific.seismic_data_uncertainty", "competition.market_fragmentation (part)"]

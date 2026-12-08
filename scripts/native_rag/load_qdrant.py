@@ -31,6 +31,7 @@ from src.rag_engine.indexing.qdrant_store import (
     collection_name,
     switch_alias,
 )
+from src.rag_engine.retrieval.factory import qdrant_url_default
 from src.utils.logger import configure_logging
 
 # Seconds per Qdrant request: an upsert of 512 points with text payloads can
@@ -48,8 +49,8 @@ def parse_args() -> argparse.Namespace:
     target = parser.add_mutually_exclusive_group()
     target.add_argument(
         "--qdrant-url",
-        default="http://localhost:6333",
-        help="Qdrant server (default http://localhost:6333)",
+        default=qdrant_url_default(),
+        help="Qdrant server (default: QDRANT_URL in .env, else http://localhost:6333)",
     )
     target.add_argument(
         "--qdrant-path", type=Path, help="Embedded Qdrant stored in this directory"
