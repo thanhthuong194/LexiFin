@@ -20,9 +20,8 @@ from src.data_pipeline.pipelines.graph_rag.rules import (
     UNIT_EXPRESSIONS,
     Layer1Rules,
 )
-from src.data_pipeline.storage.graph_rag.layer1 import LAYER1_TABLES
+from src.data_pipeline.storage.graph_rag.tables import LAYER1_TABLES, replace_tables
 from src.data_pipeline.storage.iceberg import (
-    open_gold_catalog,
     open_silver_catalog_read_only,
     parquet_files,
 )
@@ -592,12 +591,7 @@ def gold_tables(con: duckdb.DuckDBPyConnection) -> dict[str, pa.Table]:
 def write_gold(gold_dir: Path, tables: dict[str, pa.Table]) -> None:
     """Replace every layer-1 Gold table with the given rows."""
 
-    with open_gold_catalog(gold_dir) as catalog:
-        for table in LAYER1_TABLES:
-            if catalog.table_exists(table.spec.identifier):
-                catalog.purge_table(table.spec.identifier)
-            iceberg, _ = table.spec.open(catalog, gold_dir)
-            iceberg.append(tables[table.name])
+    replace_tables(gold_dir, LAYER1_TABLES, tables)
 
 
 @dataclass(frozen=True)

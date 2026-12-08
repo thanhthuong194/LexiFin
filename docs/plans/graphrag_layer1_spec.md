@@ -156,7 +156,7 @@ Each table has a `rules_version` table property (as Silver/chunks); a rule chang
 | `config/graph_rag/metrics.toml` | Metric → ordered concepts, unit, period |
 | `config/graph_rag/geo_codes.csv` | ISO 3166 + USPS names |
 | `src/data_pipeline/contracts/graph_rag/layer1.py` | Arrow schemas and row contracts of the 9 tables |
-| `src/data_pipeline/storage/graph_rag/layer1.py` | Table specs (keys, partition, rules version) |
+| `src/data_pipeline/storage/graph_rag/tables.py` | Table specs (keys, partition, rules version) |
 | `src/data_pipeline/storage/iceberg.py` | + `parquet_files(table)` for DuckDB reads (one helper, read-only) |
 | `src/data_pipeline/transforms/graph_rag/members.py` | `norm_name`, role, geography vocabulary |
 | `src/data_pipeline/transforms/graph_rag/periods.py` | Fiscal-year offset and period labels |

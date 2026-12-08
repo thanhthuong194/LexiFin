@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import tomllib
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from itertools import batched
 from pathlib import Path
 from typing import Any
 
@@ -26,12 +27,11 @@ from src.data_pipeline.contracts.graph_rag.layer2 import (
     Pair,
 )
 from src.data_pipeline.pipelines.graph_rag.layer1 import register_tables
-from src.data_pipeline.quality.graph_rag.layer2_audit import (
-    audit_layer2,
-    coverage_markdown,
+from src.data_pipeline.storage.graph_rag.tables import (
+    CLAIMS,
+    LAYER2_REBUILT,
+    replace_tables,
 )
-from src.data_pipeline.quality.native_rag.audit import AuditReport
-from src.data_pipeline.storage.graph_rag.layer2 import CLAIMS, LAYER2_REBUILT
 from src.data_pipeline.storage.iceberg import (
     open_gold_catalog,
     open_silver_catalog_read_only,
@@ -55,7 +55,6 @@ from src.data_pipeline.transforms.graph_rag.resolution import resolve
 from src.data_pipeline.transforms.graph_rag.schema import SCHEMA_PATH, Layer2Schema
 from src.data_pipeline.transforms.graph_rag.screen import (
     ScreenScore,
-    Thresholds,
     route,
 )
 from src.data_pipeline.transforms.graph_rag.validation import oriented, reject_reason
@@ -317,7 +316,6 @@ def unit_claims(
     the mention step missed."""
 
     schema, risk_codes = run.schema, run.risk_codes
-    thresholds = Thresholds(schema.screen.drop_below, schema.screen.keep_above)
 
     by_id = {p.pair_id: p for p in pairs}
     drafts: list[tuple[Pair, ClaimDraft]] = list(rule_drafts)
@@ -326,7 +324,7 @@ def unit_claims(
         decision, draft = route(
             run.screen_scores,
             pair,
-            thresholds,
+            schema.screen,
             schema=schema,
             unit_text=unit.text,
         )
@@ -380,14 +378,11 @@ def _append_claims(gold_dir: Path, rows: Sequence[Mapping[str, Any]]) -> None:
 
 
 def _replace(gold_dir: Path, tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
-    with open_gold_catalog(gold_dir) as catalog:
-        for spec in (t.spec for t in LAYER2_REBUILT):
-            if catalog.table_exists(spec.identifier):
-                catalog.purge_table(spec.identifier)
-            table, _ = spec.open(catalog, gold_dir)
-            name = spec.identifier.split(".")[1]
-            rows = list(tables[name])
-            table.append(pa.Table.from_pylist(rows, schema=spec.arrow_schema))
+    data = {
+        t.name: pa.Table.from_pylist(list(tables[t.name]), schema=t.spec.arrow_schema)
+        for t in LAYER2_REBUILT
+    }
+    replace_tables(gold_dir, LAYER2_REBUILT, data)
 
 
 TOO_LARGE = 413  # HTTP status of a request over the provider's size limit
@@ -395,11 +390,6 @@ TOO_LARGE = 413  # HTTP status of a request over the provider's size limit
 
 class ExtractorVersionMismatch(RuntimeError):
     pass
-
-
-def _batches(items: Sequence[TextUnit], size: int) -> Iterator[Sequence[TextUnit]]:
-    for start in range(0, len(items), size):
-        yield items[start : start + size]
 
 
 def extract_claims(
@@ -427,7 +417,7 @@ def extract_claims(
     signature_ids = {_unit_id(u) for u in signatures}
     run.work_dir.mkdir(parents=True, exist_ok=True)
     with (run.work_dir / "missed_pairs.jsonl").open("a", encoding="utf-8") as log:
-        for batch in _batches(todo, UNITS_PER_COMMIT):
+        for batch in batched(todo, UNITS_PER_COMMIT, strict=False):
             rows: list[dict[str, Any]] = []
             for unit in batch:
                 done_unit = _one_unit(
@@ -524,8 +514,7 @@ def stored_tables(gold_dir: Path) -> dict[str, list[dict[str, Any]]]:
 
     tables: dict[str, list[dict[str, Any]]] = {}
     with open_gold_catalog(gold_dir) as catalog:
-        for spec in (t.spec for t in (CLAIMS, *LAYER2_REBUILT)):
-            name = spec.identifier.split(".")[1]
+        for spec, name in ((t.spec, t.name) for t in (CLAIMS, *LAYER2_REBUILT)):
             tables[name] = (
                 [
                     r
@@ -536,16 +525,6 @@ def stored_tables(gold_dir: Path) -> dict[str, list[dict[str, Any]]]:
                 else []
             )
     return tables
-
-
-def audit(
-    tables: Mapping[str, Sequence[Mapping[str, Any]]],
-    schema: Layer2Schema,
-    text_of: Callable[[str], str | None],
-) -> tuple[AuditReport, str]:
-    """The audit report and the coverage markdown (step 8)."""
-
-    return audit_layer2(tables, schema, text_of), coverage_markdown(tables["claims"])
 
 
 def current_version(extract_model: str) -> str:

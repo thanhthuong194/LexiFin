@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import csv
-import re
 import tomllib
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict
+
+from src.data_pipeline.transforms.graph_rag.schema import Regex
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 RULES_PATH = REPOSITORY_ROOT / "config" / "graph_rag_layer1.toml"
@@ -24,14 +25,6 @@ UNIT_EXPRESSIONS = {
 }
 
 
-def _regex(pattern: str) -> str:
-    try:
-        re.compile(pattern)
-    except re.error as error:
-        raise ValueError(f"bad regex {pattern!r}: {error}") from error
-    return pattern
-
-
 class _Rule(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -45,12 +38,7 @@ class Axis(_Rule):
 class Role(_Rule):
     role: Literal["aggregate", "anonymous", "class"]
     labels: tuple[str, ...]
-    pattern: str
-
-    @field_validator("pattern")
-    @classmethod
-    def _compiles(cls, pattern: str) -> str:
-        return _regex(pattern)
+    pattern: Regex
 
 
 class Exchange(_Rule):
@@ -58,12 +46,7 @@ class Exchange(_Rule):
 
     code: str
     name: str
-    pattern: str
-
-    @field_validator("pattern")
-    @classmethod
-    def _compiles(cls, pattern: str) -> str:
-        return _regex(pattern)
+    pattern: Regex
 
 
 class Metric(_Rule):

@@ -20,7 +20,6 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 from src.data_pipeline.pipelines.graph_rag.layer2 import (
     MentionCache,
     Run,
-    audit,
     current_version,
     extract_claims,
     load_risk_codes,
@@ -28,6 +27,11 @@ from src.data_pipeline.pipelines.graph_rag.layer2 import (
     signature_units,
     stored_tables,
     unit_mentions,
+)
+from src.data_pipeline.pipelines.graph_rag.rules import GEO_NAMES_PATH
+from src.data_pipeline.quality.graph_rag.layer2_audit import (
+    audit_layer2,
+    coverage_markdown,
 )
 from src.data_pipeline.transforms.graph_rag.gazetteer import (
     Gazetteer,
@@ -42,8 +46,6 @@ from src.data_pipeline.transforms.graph_rag.schema import load_schema
 from src.data_pipeline.transforms.graph_rag.screen import export_pairs, read_scores
 from src.llm import get_chat
 from src.llm.config import load_profiles
-
-GEO_PATH = REPOSITORY_ROOT / "config" / "graph_rag_geo_names.csv"
 
 
 def parse_args() -> argparse.Namespace:
@@ -98,7 +100,8 @@ def write_audit(
     claim_ciks = sorted({r["cik"] for r in tables["claims"]})
     units, signatures = read_units(args, claim_ciks)
     texts = {u.text_sha256: u.text for u in (*units, *signatures)}
-    report, coverage = audit(tables, load_schema(), texts.get)
+    report = audit_layer2(tables, load_schema(), texts.get)
+    coverage = coverage_markdown(tables["claims"])
     (args.gold_dir / "graph_rag_layer2_coverage.md").write_text(
         coverage, encoding="utf-8"
     )
@@ -125,7 +128,7 @@ def main() -> int:
         tickers_path=latest_company_tickers(args.bronze_dir),
         gold_dir=args.gold_dir,
         silver_dir=args.data_dir,
-        geo_path=GEO_PATH,
+        geo_path=GEO_NAMES_PATH,
     )
     common = common_words(u.text for u in units)
     gazetteer = Gazetteer(entries, common)

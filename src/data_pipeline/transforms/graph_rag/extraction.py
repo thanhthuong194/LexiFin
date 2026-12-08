@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import Any, Literal
 
@@ -330,10 +331,9 @@ def extract(
     if len(text_items) > 1:
         raise ValueError("at most one text item per unit")
     text_item = text_items[0] if text_items else None
-    batches = [
-        mention_pairs[i : i + MAX_PAIRS_PER_CALL]
-        for i in range(0, len(mention_pairs), MAX_PAIRS_PER_CALL)
-    ] or [[]]
+    batches: list[tuple[Pair, ...]] = list(
+        batched(mention_pairs, MAX_PAIRS_PER_CALL, strict=False)
+    ) or [()]
     listed = {
         frozenset((p.subject.text.lower(), p.object.text.lower()))
         for p in mention_pairs

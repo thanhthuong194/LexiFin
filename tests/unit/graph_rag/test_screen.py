@@ -10,11 +10,10 @@ import pytest
 
 from src.data_pipeline.contracts.graph_rag.layer2 import ClaimDraft, Mention, Pair
 from src.data_pipeline.transforms.graph_rag.inputs import TextUnit
-from src.data_pipeline.transforms.graph_rag.schema import load_schema
+from src.data_pipeline.transforms.graph_rag.schema import Screen, load_schema
 from src.data_pipeline.transforms.graph_rag.screen import (
     Graded,
     ScreenScore,
-    Thresholds,
     calibration,
     export_pairs,
     read_scores,
@@ -25,7 +24,7 @@ SCHEMA = load_schema()
 SHA = "e" * 64
 TEXT = "Intro sentence. Acme sells Widget Pro to Apple. Tail."
 WINDOW = (16, 47)
-THRESHOLDS = Thresholds(drop_below=0.2, keep_above=0.8)
+THRESHOLDS = Screen(drop_below=0.2, keep_above=0.8)
 
 
 def _mention(text: str, node_type: str) -> Mention:

@@ -12,12 +12,15 @@ from src.data_pipeline.pipelines.graph_rag.layer2 import (
     ExtractorVersionMismatch,
     MentionCache,
     Run,
-    audit,
     extract_claims,
     is_noise,
     rebuild_graph,
     stored_tables,
     unit_mentions,
+)
+from src.data_pipeline.quality.graph_rag.layer2_audit import (
+    audit_layer2,
+    coverage_markdown,
 )
 from src.data_pipeline.transforms.graph_rag.gazetteer import Gazetteer, GazetteerEntry
 from src.data_pipeline.transforms.graph_rag.inputs import TextUnit, text_sha256
@@ -92,7 +95,9 @@ def test_run_writes_claims_edges_and_resumes(tmp_path: Path) -> None:
     assert all(e["name"] for e in tables["entities"])
     assert all(a["alias"].lower() not in {"", "our"} for a in tables["entity_aliases"])
     texts = {u.text_sha256: u.text for u in (unit, signature)}
-    report, coverage = audit(stored_tables(tmp_path / "gold"), SCHEMA, texts.get)
+    stored = stored_tables(tmp_path / "gold")
+    report = audit_layer2(stored, SCHEMA, texts.get)
+    coverage = coverage_markdown(stored["claims"])
     assert report.status != "FAIL", report.checks
     assert "CUSTOMER_OF" in coverage
 

@@ -28,8 +28,9 @@ from __future__ import annotations
 import os
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from itertools import batched
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -137,17 +138,6 @@ def clear(session: Session) -> None:
     session.run(CLEAR).consume()
 
 
-def _batches(rows: Iterable[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
-    batch: list[dict[str, Any]] = []
-    for row in rows:
-        batch.append(row)
-        if len(batch) == BATCH:
-            yield batch
-            batch = []
-    if batch:
-        yield batch
-
-
 def _grouped(
     session: Session,
     rows: Iterable[dict[str, Any]],
@@ -158,7 +148,7 @@ def _grouped(
     """Rows sent in batches of one `key` value each, formatted into `slot`."""
 
     total = 0
-    for batch in _batches(rows):
+    for batch in batched(rows, BATCH, strict=False):
         groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for row in batch:
             groups[row[key]].append(row)
@@ -170,7 +160,7 @@ def _grouped(
 
 def load_companies(session: Session, rows: Iterable[dict[str, Any]]) -> int:
     total = 0
-    for batch in _batches(rows):
+    for batch in batched(rows, BATCH, strict=False):
         rows_with_id = [r | {"id": company_node_id(r["cik"])} for r in batch]
         total += _count(session, COMPANIES, rows_with_id)
     return total

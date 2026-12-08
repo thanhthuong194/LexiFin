@@ -20,7 +20,7 @@ from src.data_pipeline.pipelines.graph_rag.layer1 import (
     run_steps,
 )
 from src.data_pipeline.quality.native_rag.audit import AuditReport
-from src.data_pipeline.storage.graph_rag.layer1 import LAYER1_TABLES
+from src.data_pipeline.storage.graph_rag.tables import LAYER1_TABLES
 from src.data_pipeline.storage.iceberg import (
     open_gold_catalog_read_only,
     open_silver_catalog_read_only,

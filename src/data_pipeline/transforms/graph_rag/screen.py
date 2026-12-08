@@ -12,7 +12,6 @@ both directions (`reversed` when it reads object -> subject) and its score;
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -21,8 +20,7 @@ import pyarrow.parquet as pq
 
 from src.data_pipeline.contracts.graph_rag.layer2 import ClaimDraft, Mention, Pair
 from src.data_pipeline.transforms.graph_rag.inputs import TextUnit
-from src.data_pipeline.transforms.graph_rag.schema import Layer2Schema
-from src.data_pipeline.transforms.graph_rag.validation import domain_ok
+from src.data_pipeline.transforms.graph_rag.schema import Layer2Schema, Screen
 
 NONE = "none"
 Route = Literal["drop", "keep", "llm"]
@@ -46,15 +44,6 @@ class ScreenScore(NamedTuple):
     relation: str  # a relation name or "none"
     score: float
     reversed: bool = False
-
-
-@dataclass(frozen=True)
-class Thresholds:
-    """Best score below `drop_below` drops the pair as none; at or above
-    `keep_above` keeps the relation when it needs no qualifier."""
-
-    drop_below: float
-    keep_above: float
 
 
 def _span(mention: Mention, start: int, end: int) -> tuple[int, int]:
@@ -114,7 +103,7 @@ def read_scores(path: Path) -> dict[str, ScreenScore]:
 def route(
     scores: Mapping[str, ScreenScore],
     pair: Pair,
-    thresholds: Thresholds,
+    thresholds: Screen,
     *,
     schema: Layer2Schema,
     unit_text: str,
@@ -140,7 +129,7 @@ def route(
     subject, obj = (
         (pair.object, pair.subject) if swapped else (pair.subject, pair.object)
     )
-    if relation.qualifiers or not domain_ok(relation, subject.node_type, obj.node_type):
+    if relation.qualifiers or not relation.admits(subject.node_type, obj.node_type):
         return "llm", None
     start, end = pair.window
     return "keep", ClaimDraft(

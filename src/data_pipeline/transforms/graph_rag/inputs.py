@@ -58,10 +58,6 @@ class TextUnit:
     chunk_ids: list[str] = field(default_factory=list)
     filing_ids: list[str] = field(default_factory=list)
 
-    @property
-    def key(self) -> tuple[str, str]:
-        return (self.cik, self.text_sha256)
-
 
 def text_units(
     rows: Iterable[Mapping[str, Any]], schema: Layer2Schema

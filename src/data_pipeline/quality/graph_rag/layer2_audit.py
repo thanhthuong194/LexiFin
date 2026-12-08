@@ -13,7 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from src.data_pipeline.quality.native_rag.audit import AuditReport
-from src.data_pipeline.storage.graph_rag.layer2 import LAYER2_TABLES
+from src.data_pipeline.storage.graph_rag.tables import LAYER2_TABLES
 from src.data_pipeline.transforms.graph_rag.schema import Layer2Schema
 from src.data_pipeline.transforms.graph_rag.validation import quote_in_text
 
@@ -49,10 +49,7 @@ def _fits(
     schema: Layer2Schema, relation: str, subject: str | None, object_: str | None
 ) -> bool:
     return any(
-        (subject in r.subject and object_ in r.object)
-        or (r.symmetric and object_ in r.subject and subject in r.object)
-        for r in schema.relations
-        if r.name == relation
+        r.admits(subject, object_) for r in schema.relations if r.name == relation
     )
 
 

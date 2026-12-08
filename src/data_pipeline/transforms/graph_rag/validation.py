@@ -44,14 +44,6 @@ def oriented(draft: ClaimDraft, pair: Pair) -> tuple[Mention, Mention | None]:
     return pair.subject, pair.object
 
 
-def domain_ok(relation: Relation, subject_type: str, object_type: str) -> bool:
-    """Domain/range admit the two types (either way round when symmetric)."""
-
-    forward = subject_type in relation.subject and object_type in relation.object
-    backward = object_type in relation.subject and subject_type in relation.object
-    return forward or (relation.symmetric and backward)
-
-
 def _numbers(text: str) -> set[float]:
     """Every number of the text, raw and multiplied by a scale word after it."""
 
@@ -111,7 +103,7 @@ def _type_reason(
     if relation.name not in pair.allowed:
         return "relation_not_allowed"
     subject, obj = oriented(draft, pair)
-    if obj is None or not domain_ok(relation, subject.node_type, obj.node_type):
+    if obj is None or not relation.admits(subject.node_type, obj.node_type):
         return "domain_range"
     return None
 

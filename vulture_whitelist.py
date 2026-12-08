@@ -369,3 +369,5 @@ write_draft  # used by scripts/graph_rag/draft_risk_taxonomy.py (src/data_pipeli
 load_gold  # used by scripts/graph_rag/load_neo4j.py (src/rag_engine/graph/neo4j_store.py)
 calibration  # used by scripts/graph_rag/calibrate_screen.py (src/data_pipeline/transforms/graph_rag/screen.py)
 units_failed  # read by scripts/graph_rag/build_layer2.py (Counts, src/data_pipeline/pipelines/graph_rag/layer2.py)
+audit_layer2  # used by scripts/graph_rag/build_layer2.py (src/data_pipeline/quality/graph_rag/layer2_audit.py)
+coverage_markdown  # used by scripts/graph_rag/build_layer2.py (src/data_pipeline/quality/graph_rag/layer2_audit.py)

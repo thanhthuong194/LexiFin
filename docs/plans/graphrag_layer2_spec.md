@@ -144,7 +144,7 @@ Dependencies: `pyahocorasick`, `splink`, `neo4j` (main); `gliner` (optional grou
 
 Files (new unless marked):
 - Config: `config/graph_rag_layer2.toml`, `config/graph_rag_risk_taxonomy.toml`, `config/graph_rag_layer2_overrides.csv`.
-- `src/data_pipeline/`: `contracts/graph_rag/layer2.py` (Arrow schemas), `storage/graph_rag/layer2.py` (table specs), `transforms/graph_rag/{schema,inputs,gazetteer,mentions,pairs,extraction,validation,verification,resolution,edges}.py`, `pipelines/graph_rag/layer2.py` (stages, resume, screen export/import), `quality/graph_rag/layer2_audit.py`, `pipelines/graph_rag/layer1.py` (modified: DEI edges).
+- `src/data_pipeline/`: `contracts/graph_rag/layer2.py` (Arrow schemas), `storage/graph_rag/tables.py` (table specs), `transforms/graph_rag/{schema,inputs,gazetteer,mentions,pairs,extraction,validation,verification,resolution,edges}.py`, `pipelines/graph_rag/layer2.py` (stages, resume, screen export/import), `quality/graph_rag/layer2_audit.py`, `pipelines/graph_rag/layer1.py` (modified: DEI edges).
 - `src/rag_engine/`: `graph/neo4j_store.py`, `retrieval/relations.py`; `retrieval/{query,retriever,factory}.py` (modified).
 - Scripts: `scripts/graph_rag/{probe_schema,draft_risk_taxonomy,build_layer2,load_neo4j}.py`; `notebooks/kaggle/graph_rag_screen.ipynb`.
 - Eval: `src/evals/{extraction_eval,graph_eval}.py`, `scripts/evals/{eval_extraction,eval_graph}.py`, `evals/sets/{extraction_v1,graph_v1}/`.

@@ -9,7 +9,7 @@ import pyarrow as pa
 import pytest
 
 from src.data_pipeline.contracts.graph_rag.layer1 import METRIC_VALUES_SCHEMA
-from src.data_pipeline.storage.graph_rag.layer1 import LAYER1_TABLES
+from src.data_pipeline.storage.graph_rag.tables import LAYER1_TABLES
 from src.data_pipeline.storage.iceberg import open_gold_catalog
 from src.rag_engine.retrieval.metrics import (
     MAX_ROWS,

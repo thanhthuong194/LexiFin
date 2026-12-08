@@ -5,12 +5,24 @@ from __future__ import annotations
 import re
 import tomllib
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, model_validator
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 SCHEMA_PATH = REPOSITORY_ROOT / "config" / "graph_rag_layer2.toml"
+
+
+def _regex(pattern: str) -> str:
+    try:
+        re.compile(pattern)
+    except re.error as error:
+        raise ValueError(f"bad regex {pattern!r}: {error}") from error
+    return pattern
+
+
+# A string that must compile as a regex ("bad regex ..." otherwise).
+Regex = Annotated[str, AfterValidator(_regex)]
 
 
 class _Rule(BaseModel):
@@ -53,19 +65,16 @@ class Relation(_Rule):
     definition: str
     example: str
     counterexample: str
-    keywords: tuple[str, ...]
+    keywords: tuple[Regex, ...]
     # Rows of docs/plans/graphrag_layer2_schema_derivation.md generating it.
     sources: tuple[str, ...]
 
-    @field_validator("keywords")
-    @classmethod
-    def _compiles(cls, keywords: tuple[str, ...]) -> tuple[str, ...]:
-        for keyword in keywords:
-            try:
-                re.compile(keyword)
-            except re.error as error:
-                raise ValueError(f"bad regex {keyword!r}: {error}") from error
-        return keywords
+    def admits(self, subject_type: str | None, object_type: str | None) -> bool:
+        """Domain/range admit the two types (either way round when symmetric)."""
+
+        forward = subject_type in self.subject and object_type in self.object
+        backward = object_type in self.subject and subject_type in self.object
+        return forward or (self.symmetric and backward)
 
 
 class Layer2Schema(_Rule):
@@ -101,15 +110,7 @@ class Layer2Schema(_Rule):
         return tuple(
             r.name
             for r in self.relations
-            if r.item == "pair"
-            and (
-                (subject_type in r.subject and object_type in r.object)
-                or (
-                    r.symmetric
-                    and object_type in r.subject
-                    and subject_type in r.object
-                )
-            )
+            if r.item == "pair" and r.admits(subject_type, object_type)
         )
 
     def keyword_pattern(self) -> re.Pattern[str]:

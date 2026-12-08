@@ -13,8 +13,7 @@ from src.data_pipeline.contracts.graph_rag.layer1 import (
     MEMBERS_SCHEMA,
 )
 from src.data_pipeline.contracts.graph_rag.layer2 import EDGES_SCHEMA, ENTITIES_SCHEMA
-from src.data_pipeline.storage.graph_rag.layer1 import LAYER1_TABLES
-from src.data_pipeline.storage.graph_rag.layer2 import LAYER2_REBUILT
+from src.data_pipeline.storage.graph_rag.tables import LAYER1_TABLES, LAYER2_REBUILT
 from src.data_pipeline.storage.iceberg import open_gold_catalog
 from src.rag_engine.graph import neo4j_store
 from src.rag_engine.graph.neo4j_store import (
