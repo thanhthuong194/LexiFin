@@ -7,10 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from pyiceberg.catalog import Catalog
-from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.sec_filings.documents import DocumentRecord
-from src.data_pipeline.contracts.sec_filings.xbrl_concepts import XbrlConceptRecord
 from src.data_pipeline.contracts.sec_filings.xbrl_core import XbrlInstanceRecord
 from src.data_pipeline.contracts.sec_filings.xbrl_facts import XbrlFactRecord
 from src.data_pipeline.quality.sec_filings.xbrl_core import instance_problem
@@ -19,8 +17,6 @@ from src.data_pipeline.storage.iceberg import (
     GroupSummary,
     filing_dates_filter,
     read_rows_in,
-    verify_append,
-    verify_written_values,
 )
 from src.data_pipeline.storage.sec_filings.content_blocks import (
     CONTENT_BLOCKS_SPEC,
@@ -152,21 +148,3 @@ def validate_built(
                 "xbrl_instance_facts_conflict", instance_id=instance_id, reason=problem
             )
     return invalid
-
-
-def verify_concepts(
-    table: Table, written: Sequence[XbrlConceptRecord], stored: int, before: int | None
-) -> int | None:
-    """Re-read concepts: each new concept stored once, with its definition hash."""
-
-    snapshot = verify_append(
-        table,
-        key_column="concept_id",
-        expected_rows=stored + len(written),
-        inserted_keys=[concept.concept_id for concept in written],
-        snapshot_before=before,
-    )
-    verify_written_values(
-        table, written, key_column="concept_id", columns=("concept_definition_sha256",)
-    )
-    return snapshot

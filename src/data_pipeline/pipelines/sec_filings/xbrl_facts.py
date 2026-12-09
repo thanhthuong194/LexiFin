@@ -33,18 +33,15 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_facts_state import (
     classify_instances,
     read_content,
     validate_built,
-    verify_concepts,
 )
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     open_silver_catalog,
     scan_batches,
-    snapshot_total,
     summarize_groups,
-    verify_append,
     verify_written_groups,
+    verify_written_values,
 )
 from src.data_pipeline.storage.sec_filings.xbrl_core import (
     XBRL_CONTEXTS_SPEC,
@@ -109,10 +106,6 @@ class XbrlFactsStageSummary:
     aligned_cell_facts: int = 0
     unaligned_facts: int = 0
     normalization_warnings: int = 0
-    concepts_snapshot_before: int | None = None
-    concepts_snapshot_after: int | None = None
-    facts_snapshot_before: int | None = None
-    facts_snapshot_after: int | None = None
 
 
 def _count(
@@ -154,28 +147,21 @@ def _write(
         (fact for group in extraction.facts.values() for fact in group),
         key=lambda f: (f.instance_id, f.fact_order),
     )
-    stored = (
-        snapshot_total(concepts_table, "total-records"),
-        snapshot_total(facts_table, "total-records"),
-    )
-    if concepts:
-        with timed_operation("xbrl_facts.write_concepts", records=len(concepts)):
-            append_rows(concepts_table, concepts, XBRL_CONCEPTS_ARROW_SCHEMA)
+    with timed_operation("xbrl_facts.write_concepts", records=len(concepts)):
+        append_verified(
+            concepts_table, concepts, XBRL_CONCEPTS_ARROW_SCHEMA, "concept_id"
+        )
     with timed_operation("xbrl_facts.verify", table=XBRL_CONCEPTS_TABLE):
-        summary.concepts_snapshot_after = verify_concepts(
-            concepts_table, concepts, stored[0], summary.concepts_snapshot_after
+        # Each new concept stored with its definition hash.
+        verify_written_values(
+            concepts_table,
+            concepts,
+            key_column="concept_id",
+            columns=("concept_definition_sha256",),
         )
-    if facts:
-        with timed_operation("xbrl_facts.write_facts", records=len(facts)):
-            append_rows(facts_table, facts, XBRL_FACTS_ARROW_SCHEMA)
+    with timed_operation("xbrl_facts.write_facts", records=len(facts)):
+        append_verified(facts_table, facts, XBRL_FACTS_ARROW_SCHEMA, "fact_id")
     with timed_operation("xbrl_facts.verify", table=XBRL_FACTS_TABLE):
-        summary.facts_snapshot_after = verify_append(
-            facts_table,
-            key_column="fact_id",
-            expected_rows=stored[1] + len(facts),
-            inserted_keys=[fact.fact_id for fact in facts],
-            snapshot_before=summary.facts_snapshot_after,
-        )
         verify_written_groups(
             facts_table, facts, key_column="fact_id", group_column="instance_id"
         )
@@ -287,18 +273,8 @@ def _run_facts(
     tables = {}
     for spec in (XBRL_CONCEPTS_SPEC, XBRL_FACTS_SPEC):
         identifier = spec.identifier
-        tables[identifier], created = spec.open(catalog, data_dir)
-        name = identifier.split(".", 1)[1]
-        logger.info(
-            f"{name}_table_{'created' if created else 'loaded'}", table=identifier
-        )
+        tables[identifier], _ = spec.open(catalog, data_dir)
     concepts_table, facts_table = tables[XBRL_CONCEPTS_TABLE], tables[XBRL_FACTS_TABLE]
-    summary.concepts_snapshot_before = summary.concepts_snapshot_after = (
-        current_snapshot_id(concepts_table)
-    )
-    summary.facts_snapshot_before = summary.facts_snapshot_after = current_snapshot_id(
-        facts_table
-    )
     with timed_operation("xbrl_facts.read_parents"):
         records, sources = read_instances_with_sources(catalog, data_dir)
         instances = {record.instance_id: record for record in records}

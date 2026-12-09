@@ -39,15 +39,12 @@ from src.data_pipeline.quality.sec_filings.document_tables import (
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     filing_dates_filter,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
-    snapshot_total,
     summarize_groups,
-    verify_append,
 )
 from src.data_pipeline.storage.sec_filings.content_blocks import (
     CONTENT_BLOCKS_SPEC,
@@ -119,10 +116,6 @@ class DocumentTablesStageSummary:
     cells_written: int = 0
     empty_cells: int = 0
     invalid_span_warnings: int = 0
-    tables_snapshot_before: int | None = None
-    tables_snapshot_after: int | None = None
-    cells_snapshot_before: int | None = None
-    cells_snapshot_after: int | None = None
 
 
 def _conflict(summary: DocumentTablesStageSummary, reason: str, **context: Any) -> None:
@@ -175,33 +168,17 @@ def _write(
     ]
     new_cells = [cell for p in plan.parents for cell in built[p.document_id].cells]
     built_tables = {doc: result.tables for doc, result in built.items()}
-    rows = (
-        snapshot_total(tables_table, "total-records"),
-        snapshot_total(cells_table, "total-records"),
-    )
-    if new_tables:
-        with timed_operation("tables.write_tables", records=len(new_tables)):
-            append_rows(tables_table, new_tables, DOCUMENT_TABLES_ARROW_SCHEMA)
+    with timed_operation("tables.write_tables", records=len(new_tables)):
+        append_verified(
+            tables_table, new_tables, DOCUMENT_TABLES_ARROW_SCHEMA, "table_id"
+        )
     with timed_operation("tables.verify", table=DOCUMENT_TABLES_TABLE):
-        summary.tables_snapshot_after = verify_append(
-            tables_table,
-            key_column="table_id",
-            expected_rows=rows[0] + len(new_tables),
-            inserted_keys=[table.table_id for table in new_tables],
-            snapshot_before=summary.tables_snapshot_after,
-        )
         verify_written((tables_table, None), plan, built_tables)
-    if new_cells:
-        with timed_operation("tables.write_cells", records=len(new_cells)):
-            append_rows(cells_table, new_cells, DOCUMENT_TABLE_CELLS_ARROW_SCHEMA)
-    with timed_operation("tables.verify", table=DOCUMENT_TABLE_CELLS_TABLE):
-        summary.cells_snapshot_after = verify_append(
-            cells_table,
-            key_column="cell_id",
-            expected_rows=rows[1] + len(new_cells),
-            inserted_keys=[cell.cell_id for cell in new_cells],
-            snapshot_before=summary.cells_snapshot_after,
+    with timed_operation("tables.write_cells", records=len(new_cells)):
+        append_verified(
+            cells_table, new_cells, DOCUMENT_TABLE_CELLS_ARROW_SCHEMA, "cell_id"
         )
+    with timed_operation("tables.verify", table=DOCUMENT_TABLE_CELLS_TABLE):
         verify_written((tables_table, cells_table), plan, built_tables)
     summary.documents_inserted += len(plan.parents) - len(plan.resumed)
     summary.documents_resumed += len(plan.resumed)
@@ -217,18 +194,8 @@ def _write(
 
 
 def _open_tables(catalog: Catalog, data_dir: Path) -> tuple[Table, Table]:
-    tables_table, created = DOCUMENT_TABLES_SPEC.open(catalog, data_dir)
-    logger.info(
-        "document_tables_created" if created else "document_tables_loaded",
-        table=DOCUMENT_TABLES_TABLE,
-        location=tables_table.location(),
-    )
-    cells_table, created = DOCUMENT_TABLE_CELLS_SPEC.open(catalog, data_dir)
-    logger.info(
-        "document_table_cells_created" if created else "document_table_cells_loaded",
-        table=DOCUMENT_TABLE_CELLS_TABLE,
-        location=cells_table.location(),
-    )
+    tables_table, _ = DOCUMENT_TABLES_SPEC.open(catalog, data_dir)
+    cells_table, _ = DOCUMENT_TABLE_CELLS_SPEC.open(catalog, data_dir)
     return tables_table, cells_table
 
 
@@ -386,12 +353,6 @@ def _run_tables(
     summary: DocumentTablesStageSummary,
 ) -> None:
     tables_table, cells_table = _open_tables(catalog, data_dir)
-    summary.tables_snapshot_before = summary.tables_snapshot_after = (
-        current_snapshot_id(tables_table)
-    )
-    summary.cells_snapshot_before = summary.cells_snapshot_after = current_snapshot_id(
-        cells_table
-    )
     with timed_operation("tables.read_state"):
         parents, blocks, stored, cells = _read_state(
             catalog, data_dir, (tables_table, cells_table)

@@ -41,14 +41,11 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_linkbases_state import (
 )
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
-    snapshot_total,
     summarize_groups,
-    verify_append,
     verify_written_groups,
     verify_written_values,
 )
@@ -116,12 +113,6 @@ class XbrlLinkbasesStageSummary:
     presentation_relationships: int = 0
     calculation_relationships: int = 0
     definition_relationships: int = 0
-    labels_snapshot_before: int | None = None
-    labels_snapshot_after: int | None = None
-    networks_snapshot_before: int | None = None
-    networks_snapshot_after: int | None = None
-    relationships_snapshot_before: int | None = None
-    relationships_snapshot_after: int | None = None
 
 
 @dataclass
@@ -171,7 +162,6 @@ def _write(
     tables: Mapping[str, Table],
     labels: list[XbrlLabelRecord],
     extraction: LinkbaseExtraction,
-    summary: XbrlLinkbasesStageSummary,
 ) -> None:
     """Append and verify the batch's labels, then networks, then relationships."""
 
@@ -191,24 +181,13 @@ def _write(
             "relationship_id",
         ),
     )
-    snapshots = {}
     for identifier, rows, schema, key in batches:
         table = tables[identifier]
-        before = current_snapshot_id(table)
-        stored = snapshot_total(table, "total-records")
-        if rows:
-            with timed_operation(
-                f"xbrl_linkbases.write_{identifier.split('_')[-1]}", records=len(rows)
-            ):
-                append_rows(table, rows, schema)
+        with timed_operation(
+            f"xbrl_linkbases.write_{identifier.split('_')[-1]}", records=len(rows)
+        ):
+            append_verified(table, rows, schema, key)
         with timed_operation("xbrl_linkbases.verify", table=identifier):
-            snapshots[identifier] = verify_append(
-                table,
-                key_column=key,
-                expected_rows=stored + len(rows),
-                inserted_keys=[getattr(row, key) for row in rows],
-                snapshot_before=before,
-            )
             if identifier == XBRL_NETWORKS_TABLE:
                 verify_written_groups(
                     table, rows, key_column=key, group_column="instance_id"
@@ -224,9 +203,6 @@ def _write(
                     key_column=key,
                     columns=("network_id", *RELATIONSHIP_HEAD_COLUMNS[1:]),
                 )
-    summary.labels_snapshot_after = snapshots[XBRL_LABELS_TABLE]
-    summary.networks_snapshot_after = snapshots[XBRL_NETWORKS_TABLE]
-    summary.relationships_snapshot_after = snapshots[XBRL_RELATIONSHIPS_TABLE]
 
 
 def _count(
@@ -308,7 +284,7 @@ def _run_batch(
     summary.labels_conflicted += len(differ)
     if differ:
         return False
-    _write(tables, labels, extraction, summary)
+    _write(tables, labels, extraction)
     _count(extraction, labels, summary)
     run.label_ids.update(label.label_id for label in labels)
     return True
@@ -325,20 +301,7 @@ def _run_linkbases(
     tables = {}
     for spec in (XBRL_LABELS_SPEC, XBRL_NETWORKS_SPEC, XBRL_RELATIONSHIPS_SPEC):
         identifier = spec.identifier
-        tables[identifier], created = spec.open(catalog, data_dir)
-        name = identifier.split(".", 1)[1]
-        logger.info(
-            f"{name}_table_{'created' if created else 'loaded'}", table=identifier
-        )
-    summary.labels_snapshot_before = summary.labels_snapshot_after = (
-        current_snapshot_id(tables[XBRL_LABELS_TABLE])
-    )
-    summary.networks_snapshot_before = summary.networks_snapshot_after = (
-        current_snapshot_id(tables[XBRL_NETWORKS_TABLE])
-    )
-    summary.relationships_snapshot_before = summary.relationships_snapshot_after = (
-        current_snapshot_id(tables[XBRL_RELATIONSHIPS_TABLE])
-    )
+        tables[identifier], _ = spec.open(catalog, data_dir)
     with timed_operation("xbrl_linkbases.read_parents"):
         instances, sources, stored = _read_state(catalog, data_dir, tables)
         run = _Run(

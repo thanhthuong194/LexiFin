@@ -18,15 +18,12 @@ from src.data_pipeline.contracts.sec_filings.exhibits import (
 )
 from src.data_pipeline.contracts.sec_filings.filings import FilingRecord
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     filing_dates_filter,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
     read_rows_in,
-    snapshot_total,
-    verify_append,
     verify_written_groups,
 )
 from src.data_pipeline.storage.sec_filings.content_blocks import (
@@ -93,8 +90,6 @@ class ExhibitIndexStageSummary:
     entries_with_href: int = 0
     entries_resolved: int = 0
     conflicting_links: int = 0
-    snapshot_before: int | None = None
-    snapshot_after: int | None = None
 
 
 @dataclass
@@ -309,18 +304,8 @@ def _run_batch(
     new = _compare(built, stored, summary)
     if summary.filings_conflicted:
         return False
-    rows = snapshot_total(table, "total-records")
-    if new:
-        with timed_operation("exhibit_index.write", records=len(new)):
-            append_rows(table, new, EXHIBITS_ARROW_SCHEMA)
-    with timed_operation("exhibit_index.verify"):
-        summary.snapshot_after = verify_append(
-            table,
-            key_column="exhibit_id",
-            expected_rows=rows + len(new),
-            inserted_keys=[record.exhibit_id for record in new],
-            snapshot_before=summary.snapshot_after,
-        )
+    with timed_operation("exhibit_index.write", records=len(new)):
+        append_verified(table, new, EXHIBITS_ARROW_SCHEMA, "exhibit_id")
         verify_written_groups(
             table, new, key_column="exhibit_id", group_column="filing_id"
         )
@@ -339,12 +324,7 @@ def _run_exhibits(
     processed_at: datetime,
     summary: ExhibitIndexStageSummary,
 ) -> None:
-    table, created = EXHIBITS_SPEC.open(catalog, data_dir)
-    logger.info(
-        "exhibits_table_created" if created else "exhibits_table_loaded",
-        location=table.location(),
-    )
-    summary.snapshot_before = summary.snapshot_after = current_snapshot_id(table)
+    table, _ = EXHIBITS_SPEC.open(catalog, data_dir)
     with timed_operation("exhibit_index.read_parents"):
         filings = {
             f.filing_id: f

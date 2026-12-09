@@ -28,17 +28,14 @@ from src.data_pipeline.pipelines.native_rag.filing_metadata import (
     sec_url,
 )
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     filing_dates_filter,
     open_gold_catalog,
     open_silver_catalog_read_only,
     read_rows_in,
     scan_batches,
-    snapshot_total,
     summarize_groups,
     table_rules_version,
-    verify_append,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_SPEC
 from src.data_pipeline.storage.sec_filings.content_blocks import (
@@ -463,16 +460,7 @@ def _run_batch(run: _Run, batch: Sequence[DocumentMeta]) -> None:
     records.sort(key=lambda r: r.chunk_id)
     if not records:
         return
-    before = current_snapshot_id(run.table)
-    expected = snapshot_total(run.table, "total-records") + len(records)
-    append_rows(run.table, records, CHUNKS_ARROW_SCHEMA)
-    verify_append(
-        run.table,
-        key_column="chunk_id",
-        expected_rows=expected,
-        inserted_keys=[r.chunk_id for r in records],
-        snapshot_before=before,
-    )
+    append_verified(run.table, records, CHUNKS_ARROW_SCHEMA, "chunk_id")
     run.summary.chunks_written += len(records)
     run.summary.batches_committed += 1
     run.tokens_total += sum(r.token_count for r in records)

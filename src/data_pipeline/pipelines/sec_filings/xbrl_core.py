@@ -32,14 +32,11 @@ from src.data_pipeline.quality.sec_filings.xbrl_core import (
 )
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
+    append_verified,
     count_groups,
-    current_snapshot_id,
     filing_dates_filter,
     open_silver_catalog,
     read_groups_in,
-    snapshot_total,
-    verify_append,
     verify_written_values,
 )
 from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_SPEC
@@ -109,12 +106,6 @@ class XbrlCoreStageSummary:
     forever_contexts: int = 0
     simple_units: int = 0
     divide_units: int = 0
-    instances_snapshot_before: int | None = None
-    instances_snapshot_after: int | None = None
-    contexts_snapshot_before: int | None = None
-    contexts_snapshot_after: int | None = None
-    units_snapshot_before: int | None = None
-    units_snapshot_after: int | None = None
 
 
 def _validate(
@@ -203,7 +194,6 @@ def _verify_written(
 def _write(
     tables: Mapping[str, Table],
     rows: Mapping[str, list[BaseModel]],
-    snapshots: dict[str, int | None],
 ) -> None:
     """Append and verify instances, then contexts, then units (parent first)."""
 
@@ -213,20 +203,14 @@ def _write(
         (XBRL_UNITS_TABLE, "xbrl_core.write_units"),
     ):
         new = rows[identifier]
-        stored = snapshot_total(tables[identifier], "total-records")
-        if new:
-            with timed_operation(timer, records=len(new)):
-                append_rows(
-                    tables[identifier], new, XBRL_CORE_SPECS[identifier].arrow_schema
-                )
-        with timed_operation("xbrl_core.verify", table=identifier):
-            snapshots[identifier] = verify_append(
+        with timed_operation(timer, records=len(new)):
+            append_verified(
                 tables[identifier],
-                key_column=_KEYS[identifier],
-                expected_rows=stored + len(new),
-                inserted_keys=[getattr(row, _KEYS[identifier]) for row in new],
-                snapshot_before=snapshots[identifier],
+                new,
+                XBRL_CORE_SPECS[identifier].arrow_schema,
+                _KEYS[identifier],
             )
+        with timed_operation("xbrl_core.verify", table=identifier):
             _verify_written(tables[identifier], identifier, new)
 
 
@@ -294,15 +278,7 @@ def _run_batch(
     if summary.filings_conflicted or summary.filings_failed:
         return False
     rows = _new_rows(built, plan)
-    snapshots = {
-        XBRL_INSTANCES_TABLE: summary.instances_snapshot_after,
-        XBRL_CONTEXTS_TABLE: summary.contexts_snapshot_after,
-        XBRL_UNITS_TABLE: summary.units_snapshot_after,
-    }
-    _write(tables, rows, snapshots)
-    summary.instances_snapshot_after = snapshots[XBRL_INSTANCES_TABLE]
-    summary.contexts_snapshot_after = snapshots[XBRL_CONTEXTS_TABLE]
-    summary.units_snapshot_after = snapshots[XBRL_UNITS_TABLE]
+    _write(tables, rows)
     new_ids = {filing.filing_id for filing in plan.new}
     summary.filings_inserted += sum(
         1
@@ -324,18 +300,7 @@ def _run_xbrl(
     bronze, processed_at = run_inputs
     tables = {}
     for identifier, spec in XBRL_CORE_SPECS.items():
-        tables[identifier], created = spec.open(catalog, data_dir)
-        name = identifier.split(".", 1)[1]
-        logger.info(
-            f"{name}_table_{'created' if created else 'loaded'}", table=identifier
-        )
-    snapshots = {identifier: current_snapshot_id(t) for identifier, t in tables.items()}
-    summary.instances_snapshot_before = snapshots[XBRL_INSTANCES_TABLE]
-    summary.contexts_snapshot_before = snapshots[XBRL_CONTEXTS_TABLE]
-    summary.units_snapshot_before = snapshots[XBRL_UNITS_TABLE]
-    summary.instances_snapshot_after = summary.instances_snapshot_before
-    summary.contexts_snapshot_after = summary.contexts_snapshot_before
-    summary.units_snapshot_after = summary.units_snapshot_before
+        tables[identifier], _ = spec.open(catalog, data_dir)
     with timed_operation("xbrl_core.read_parents"):
         filings = sorted(
             read_filings(FILINGS_SPEC.open(catalog, data_dir)[0]),

@@ -18,10 +18,10 @@ from src.data_pipeline.contracts.sec_filings.xbrl_networks import (
     network_id_for,
 )
 from src.data_pipeline.pipelines.sec_filings import xbrl_instance_loading
-from src.data_pipeline.pipelines.sec_filings import xbrl_linkbases as linkbases_stage
 from src.data_pipeline.pipelines.sec_filings.bronze_to_silver import (
     run_sec_filings_silver,
 )
+from src.data_pipeline.storage import iceberg
 from src.data_pipeline.storage.iceberg import append_rows, open_silver_catalog
 from src.data_pipeline.transforms.sec_filings.xbrl_model_reader import (
     XbrlProcessorError,
@@ -230,9 +230,7 @@ def test_labels_only_commit_resumes_networks_and_relationships(
 ) -> None:
     _write(tmp_path, write_sec_filing)
     with monkeypatch.context() as patch:
-        patch.setattr(
-            linkbases_stage, "append_rows", _fail_on(XBRL_NETWORKS_ARROW_SCHEMA)
-        )
+        patch.setattr(iceberg, "append_rows", _fail_on(XBRL_NETWORKS_ARROW_SCHEMA))
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     labels_snapshot = _snapshots(tmp_path)[0]
@@ -251,9 +249,7 @@ def test_networks_without_relationships_resume_relationships(
 ) -> None:
     _write(tmp_path, write_sec_filing)
     with monkeypatch.context() as patch:
-        patch.setattr(
-            linkbases_stage, "append_rows", _fail_on(XBRL_RELATIONSHIPS_ARROW_SCHEMA)
-        )
+        patch.setattr(iceberg, "append_rows", _fail_on(XBRL_RELATIONSHIPS_ARROW_SCHEMA))
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     snapshots = _snapshots(tmp_path)

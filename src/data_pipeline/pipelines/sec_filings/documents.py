@@ -23,15 +23,12 @@ from src.data_pipeline.storage.bronze import (
 )
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     filing_dates_filter,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
-    snapshot_total,
     summarize_groups,
-    verify_append,
 )
 from src.data_pipeline.storage.sec_filings.documents import (
     DOCUMENTS_SPEC,
@@ -78,8 +75,6 @@ class DocumentsStageSummary:
     documents_skipped: int = 0
     documents_failed: int = 0
     document_count_mismatches: int = 0
-    snapshot_before: int | None = None
-    snapshot_after: int | None = None
 
 
 def _stored_problem(
@@ -250,20 +245,12 @@ def _write_batch(
         )
     if summary.documents_failed:
         return False
-    rows = snapshot_total(table, "total-records")
     with timed_operation("documents.write", records=len(records)):
-        append_rows(table, records, DOCUMENTS_ARROW_SCHEMA)
+        append_verified(table, records, DOCUMENTS_ARROW_SCHEMA, "document_id")
     summary.filings_inserted += len(batch)
     summary.documents_inserted += len(records)
     logger.info("filing_documents_inserted", filings=len(batch), documents=len(records))
     with timed_operation("documents.verify"):
-        summary.snapshot_after = verify_append(
-            table,
-            key_column="document_id",
-            expected_rows=rows + len(records),
-            inserted_keys=[record.document_id for record in records],
-            snapshot_before=summary.snapshot_after,
-        )
         _verify_written_groups(table, batch)
     return True
 
@@ -280,12 +267,7 @@ def _run_documents(
     )
     summary.filings_considered = len(parents)
 
-    table, created = DOCUMENTS_SPEC.open(catalog, data_dir)
-    logger.info(
-        "documents_table_created" if created else "documents_table_loaded",
-        location=table.location(),
-    )
-    summary.snapshot_before = summary.snapshot_after = current_snapshot_id(table)
+    table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
     stored = summarize_groups(
         table, "filing_id", "document_ordinal", uniform=("source_submission_sha256",)
     )

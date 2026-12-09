@@ -31,14 +31,11 @@ from src.data_pipeline.quality.sec_filings.narrative import (
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     filing_dates_filter,
     open_silver_catalog,
     read_groups_in,
-    snapshot_total,
     summarize_groups,
-    verify_append,
 )
 from src.data_pipeline.storage.sec_filings.content_blocks import (
     CONTENT_BLOCKS_SPEC,
@@ -108,10 +105,6 @@ class NarrativeStageSummary:
     extracted_characters: int = 0
     root_only_documents: int = 0
     duplicate_section_codes: int = 0
-    sections_snapshot_before: int | None = None
-    sections_snapshot_after: int | None = None
-    content_blocks_snapshot_before: int | None = None
-    content_blocks_snapshot_after: int | None = None
 
 
 @dataclass
@@ -425,33 +418,17 @@ def _write(
         for section in built[parent.document_id].sections
     ]
     new_blocks = [block for p in batch for block in built[p.document_id].blocks]
-    rows = (
-        snapshot_total(run.sections_table, "total-records"),
-        snapshot_total(run.blocks_table, "total-records"),
-    )
-    if new_sections:
-        with timed_operation("narrative.write_sections", records=len(new_sections)):
-            append_rows(run.sections_table, new_sections, SECTIONS_ARROW_SCHEMA)
+    with timed_operation("narrative.write_sections", records=len(new_sections)):
+        append_verified(
+            run.sections_table, new_sections, SECTIONS_ARROW_SCHEMA, "section_id"
+        )
     with timed_operation("narrative.verify", table=SECTIONS_TABLE):
-        summary.sections_snapshot_after = verify_append(
-            run.sections_table,
-            key_column="section_id",
-            expected_rows=rows[0] + len(new_sections),
-            inserted_keys=[section.section_id for section in new_sections],
-            snapshot_before=summary.sections_snapshot_after,
-        )
         _verify_written(run, batch, built, with_blocks=False)
-    if new_blocks:
-        with timed_operation("narrative.write_blocks", records=len(new_blocks)):
-            append_rows(run.blocks_table, new_blocks, CONTENT_BLOCKS_ARROW_SCHEMA)
-    with timed_operation("narrative.verify", table=CONTENT_BLOCKS_TABLE):
-        summary.content_blocks_snapshot_after = verify_append(
-            run.blocks_table,
-            key_column="block_id",
-            expected_rows=rows[1] + len(new_blocks),
-            inserted_keys=[block.block_id for block in new_blocks],
-            snapshot_before=summary.content_blocks_snapshot_after,
+    with timed_operation("narrative.write_blocks", records=len(new_blocks)):
+        append_verified(
+            run.blocks_table, new_blocks, CONTENT_BLOCKS_ARROW_SCHEMA, "block_id"
         )
+    with timed_operation("narrative.verify", table=CONTENT_BLOCKS_TABLE):
         _verify_written(run, batch, built, with_blocks=True)
     summary.sections_inserted += len(new_sections)
     summary.blocks_inserted += len(new_blocks)
@@ -491,18 +468,8 @@ def _run_batch(run: _Run, batch: Sequence[DocumentRecord], resumed: set[str]) ->
 
 
 def _open_tables(catalog: Catalog, data_dir: Path) -> tuple[Table, Table]:
-    sections_table, created = SECTIONS_SPEC.open(catalog, data_dir)
-    logger.info(
-        "sections_table_created" if created else "sections_table_loaded",
-        table=SECTIONS_TABLE,
-        location=sections_table.location(),
-    )
-    blocks_table, created = CONTENT_BLOCKS_SPEC.open(catalog, data_dir)
-    logger.info(
-        "content_blocks_table_created" if created else "content_blocks_table_loaded",
-        table=CONTENT_BLOCKS_TABLE,
-        location=blocks_table.location(),
-    )
+    sections_table, _ = SECTIONS_SPEC.open(catalog, data_dir)
+    blocks_table, _ = CONTENT_BLOCKS_SPEC.open(catalog, data_dir)
     return sections_table, blocks_table
 
 
@@ -515,12 +482,6 @@ def _run_narrative(
     bronze, processed_at = run_inputs
     documents_table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
     sections_table, blocks_table = _open_tables(catalog, data_dir)
-    summary.sections_snapshot_before = summary.sections_snapshot_after = (
-        current_snapshot_id(sections_table)
-    )
-    summary.content_blocks_snapshot_before = summary.content_blocks_snapshot_after = (
-        current_snapshot_id(blocks_table)
-    )
     with timed_operation("narrative.read"):
         parents = sorted(
             read_narrative_documents(documents_table),

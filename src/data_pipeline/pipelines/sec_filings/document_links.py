@@ -25,15 +25,12 @@ from src.data_pipeline.quality.sec_filings.narrative import stored_group_problem
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     filing_dates_filter,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
-    snapshot_total,
     summarize_groups,
-    verify_append,
 )
 from src.data_pipeline.storage.sec_filings.document_links import (
     DOCUMENT_LINKS_SPEC,
@@ -77,8 +74,6 @@ class DocumentLinksStageSummary:
     links_ambiguous: int = 0
     links_not_applicable: int = 0
     links_external: int = 0
-    snapshot_before: int | None = None
-    snapshot_after: int | None = None
 
 
 @dataclass(frozen=True)
@@ -189,10 +184,8 @@ def _write(
     """Append the batch's new groups in one commit, then verify them."""
 
     new = [record for records in built.values() for record in records]
-    stored_rows = snapshot_total(table, "total-records")
-    if new:
-        with timed_operation("document_links.write", records=len(new)):
-            append_rows(table, new, DOCUMENT_LINKS_ARROW_SCHEMA)
+    with timed_operation("document_links.write", records=len(new)):
+        append_verified(table, new, DOCUMENT_LINKS_ARROW_SCHEMA, "link_id")
     statuses = Counter(record.resolution_status for record in new)
     summary.documents_inserted += len(built)
     summary.links_inserted += len(new)
@@ -203,13 +196,6 @@ def _write(
     summary.links_external += sum(r.link_kind == "external_url" for r in new)
     logger.info("document_links_inserted", documents=len(built), links=len(new))
     with timed_operation("document_links.verify"):
-        summary.snapshot_after = verify_append(
-            table,
-            key_column="link_id",
-            expected_rows=stored_rows + len(new),
-            inserted_keys=[record.link_id for record in new],
-            snapshot_before=summary.snapshot_after,
-        )
         _verify_groups(table, sources, built)
 
 
@@ -275,12 +261,7 @@ def _run_links(
     run: tuple[SecBronze, datetime],
     summary: DocumentLinksStageSummary,
 ) -> None:
-    table, created = DOCUMENT_LINKS_SPEC.open(catalog, data_dir)
-    logger.info(
-        "document_links_table_created" if created else "document_links_table_loaded",
-        location=table.location(),
-    )
-    summary.snapshot_before = summary.snapshot_after = current_snapshot_id(table)
+    table, _ = DOCUMENT_LINKS_SPEC.open(catalog, data_dir)
     with timed_operation("document_links.read"):
         documents_table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
         sources = _read_sources(documents_table)

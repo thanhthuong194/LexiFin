@@ -11,6 +11,7 @@ from src.data_pipeline.contracts.native_rag.embeddings import (
     EmbeddingRecord,
     embedding_id_for,
 )
+from src.data_pipeline.storage import iceberg
 from src.data_pipeline.storage.iceberg import iter_rows, open_gold_catalog
 from src.data_pipeline.storage.native_rag.embeddings import EMBEDDINGS_TABLE
 from src.data_pipeline.transforms.native_rag.context import embedded_text
@@ -142,7 +143,7 @@ def test_failed_verification_never_appends_twice(
     def broken_verify(*args: object, **kwargs: object) -> None:
         raise RuntimeError("read failed")
 
-    monkeypatch.setattr(pipeline, "verify_append", broken_verify)
+    monkeypatch.setattr(iceberg, "_verify_append", broken_verify)
     with pytest.raises(RuntimeError, match="read failed"):
         run_native_rag_embeddings(
             tmp_path, FakeEmbedder(), NOW, throughput=Throughput(concurrency=1)

@@ -36,15 +36,12 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_enrichment_state import (
 from src.data_pipeline.pipelines.sec_filings.xbrl_facts_state import InstanceRefs
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
+    append_verified,
     count_groups,
-    current_snapshot_id,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
-    snapshot_total,
     summarize_groups,
-    verify_append,
     verify_written_groups,
 )
 from src.data_pipeline.storage.sec_filings.xbrl_core import (
@@ -114,10 +111,6 @@ class XbrlEnrichmentStageSummary:
     footnote_relationships_inserted: int = 0
     unique_footnote_resources: int = 0
     empty_footnotes: int = 0
-    dimensions_snapshot_before: int | None = None
-    dimensions_snapshot_after: int | None = None
-    footnotes_snapshot_before: int | None = None
-    footnotes_snapshot_after: int | None = None
 
 
 @dataclass(frozen=True)
@@ -238,10 +231,6 @@ def _write(
     """Append and verify the batch's dimensions, then its footnote relationships."""
 
     dimensions_table, footnotes_table = tables
-    stored_counts = (
-        snapshot_total(dimensions_table, "total-records"),
-        snapshot_total(footnotes_table, "total-records"),
-    )
     dimensions = sorted(
         (row for rows in extraction.dimensions.values() for row in rows),
         key=lambda d: (d.context_key, d.dimension_ordinal),
@@ -250,36 +239,25 @@ def _write(
         (row for rows in extraction.footnotes.values() for row in rows),
         key=lambda f: (f.fact_id, f.footnote_ordinal),
     )
-    if dimensions:
-        with timed_operation(
-            "xbrl_enrichment.write_dimensions", records=len(dimensions)
-        ):
-            append_rows(dimensions_table, dimensions, XBRL_DIMENSIONS_ARROW_SCHEMA)
-    with timed_operation("xbrl_enrichment.verify", table=XBRL_DIMENSIONS_TABLE):
-        summary.dimensions_snapshot_after = verify_append(
-            dimensions_table,
-            key_column="dimension_id",
-            expected_rows=stored_counts[0] + len(dimensions),
-            inserted_keys=[d.dimension_id for d in dimensions],
-            snapshot_before=summary.dimensions_snapshot_after,
+    with timed_operation("xbrl_enrichment.write_dimensions", records=len(dimensions)):
+        append_verified(
+            dimensions_table, dimensions, XBRL_DIMENSIONS_ARROW_SCHEMA, "dimension_id"
         )
+    with timed_operation("xbrl_enrichment.verify", table=XBRL_DIMENSIONS_TABLE):
         verify_written_groups(
             dimensions_table,
             dimensions,
             key_column="dimension_id",
             group_column="context_key",
         )
-    if footnotes:
-        with timed_operation("xbrl_enrichment.write_footnotes", records=len(footnotes)):
-            append_rows(footnotes_table, footnotes, XBRL_FACT_FOOTNOTES_ARROW_SCHEMA)
-    with timed_operation("xbrl_enrichment.verify", table=XBRL_FACT_FOOTNOTES_TABLE):
-        summary.footnotes_snapshot_after = verify_append(
+    with timed_operation("xbrl_enrichment.write_footnotes", records=len(footnotes)):
+        append_verified(
             footnotes_table,
-            key_column="footnote_relation_id",
-            expected_rows=stored_counts[1] + len(footnotes),
-            inserted_keys=[f.footnote_relation_id for f in footnotes],
-            snapshot_before=summary.footnotes_snapshot_after,
+            footnotes,
+            XBRL_FACT_FOOTNOTES_ARROW_SCHEMA,
+            "footnote_relation_id",
         )
+    with timed_operation("xbrl_enrichment.verify", table=XBRL_FACT_FOOTNOTES_TABLE):
         verify_written_groups(
             footnotes_table,
             footnotes,
@@ -343,18 +321,8 @@ def _run_enrichment(
     tables = {}
     for spec in (XBRL_DIMENSIONS_SPEC, XBRL_FACT_FOOTNOTES_SPEC):
         identifier = spec.identifier
-        tables[identifier], created = spec.open(catalog, data_dir)
-        name = identifier.split(".", 1)[1]
-        logger.info(
-            f"{name}_table_{'created' if created else 'loaded'}", table=identifier
-        )
+        tables[identifier], _ = spec.open(catalog, data_dir)
     own = (tables[XBRL_DIMENSIONS_TABLE], tables[XBRL_FACT_FOOTNOTES_TABLE])
-    summary.dimensions_snapshot_before = summary.dimensions_snapshot_after = (
-        current_snapshot_id(own[0])
-    )
-    summary.footnotes_snapshot_before = summary.footnotes_snapshot_after = (
-        current_snapshot_id(own[1])
-    )
     with timed_operation("xbrl_enrichment.read_parents"):
         instances, sources, stored = _read_state(catalog, data_dir, own)
         run = _Run(

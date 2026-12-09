@@ -21,14 +21,11 @@ from src.data_pipeline.contracts.sec_filings.filings import (
 from src.data_pipeline.pipelines.sec_state import load_manifest
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     open_silver_catalog,
-    verify_append,
 )
 from src.data_pipeline.storage.sec_filings.filings import (
     FILINGS_SPEC,
-    FILINGS_TABLE,
     StoredChecksums,
     read_stored_checksums,
 )
@@ -54,9 +51,7 @@ class FilingsStageSummary:
     are identical copies of a filing under another CIK folder (a filing made
     jointly by several registrants is downloaded once per registrant) and
     `download_failed` folders the manifest records only as failed downloads;
-    both are left out. Snapshot IDs are
-    None when the table has no snapshot yet, or was not opened because Bronze
-    validation already failed.
+    both are left out.
     """
 
     status: Literal["completed", "rejected"] = "rejected"
@@ -68,8 +63,6 @@ class FilingsStageSummary:
     failed: int = 0
     duplicate_folders: int = 0
     download_failed: int = 0
-    snapshot_before: int | None = None
-    snapshot_after: int | None = None
 
 
 @dataclass(frozen=True)
@@ -203,7 +196,6 @@ def _write_batch(
 ) -> None:
     """Append the new records unless any conflicts, then verify the commit."""
 
-    summary.snapshot_before = summary.snapshot_after = current_snapshot_id(table)
     stored = read_stored_checksums(table)
     plan = _plan_writes(records, stored)
     summary.skipped, summary.conflicts = plan.skipped, plan.conflicts
@@ -211,20 +203,10 @@ def _write_batch(
     if plan.conflicts:
         return
 
-    if plan.new:
-        with timed_operation("iceberg.write", records=len(plan.new)):
-            append_rows(table, plan.new, FILINGS_ARROW_SCHEMA)
+    with timed_operation("iceberg.write", records=len(plan.new)):
+        append_verified(table, plan.new, FILINGS_ARROW_SCHEMA, "filing_id")
     summary.inserted = len(plan.new)
     logger.info("sec_filings_inserted", inserted=summary.inserted)
-
-    with timed_operation("iceberg.verify"):
-        summary.snapshot_after = verify_append(
-            table,
-            key_column="filing_id",
-            expected_rows=len(stored) + len(plan.new),
-            inserted_keys=[record.filing_id for record in plan.new],
-            snapshot_before=summary.snapshot_before,
-        )
     summary.status = "completed"
 
 
@@ -253,12 +235,7 @@ def _run_filings(
         return
 
     with open_silver_catalog(data_dir) as catalog:
-        table, created = FILINGS_SPEC.open(catalog, data_dir)
-        logger.info(
-            "iceberg_table_created" if created else "iceberg_table_loaded",
-            table=FILINGS_TABLE,
-            location=table.location(),
-        )
+        table, _ = FILINGS_SPEC.open(catalog, data_dir)
         _write_batch(table, records, summary)
 
 

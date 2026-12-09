@@ -555,15 +555,36 @@ def append_rows(
     )
 
 
-def verify_append(
+def append_verified(
+    table: Table, rows: Sequence[BaseModel], arrow_schema: pa.Schema, key_column: str
+) -> None:
+    """Append `rows` as one commit (none when empty), then re-read the table.
+
+    See `_verify_append` for what the re-read checks.
+    """
+
+    snapshot_before = current_snapshot_id(table)
+    stored = snapshot_total(table, "total-records")
+    if rows:
+        append_rows(table, rows, arrow_schema)
+    _verify_append(
+        table,
+        key_column=key_column,
+        expected_rows=stored + len(rows),
+        inserted_keys=[getattr(row, key_column) for row in rows],
+        snapshot_before=snapshot_before,
+    )
+
+
+def _verify_append(
     table: Table,
     *,
     key_column: str,
     expected_rows: int,
     inserted_keys: Collection[str],
     snapshot_before: int | None,
-) -> int | None:
-    """Re-read a table after an append (or a skipped one) and return its snapshot.
+) -> None:
+    """Re-read a table after an append (or a skipped one).
 
     Checks that a new snapshot exists exactly when rows were inserted, that
     the snapshot's row count is as expected, and that the files the append
@@ -596,7 +617,6 @@ def verify_append(
             f"Appended {key_column} values differ from the inserted rows: "
             f"{(unexpected or repeated)[:5]}"
         )
-    return snapshot_after
 
 
 def verify_written_groups(

@@ -16,10 +16,8 @@ from src.data_pipeline.contracts.sec_filings.filing_entities import (
 from src.data_pipeline.contracts.sec_filings.filings import FilingRecord
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     open_silver_catalog,
-    verify_append,
 )
 from src.data_pipeline.storage.sec_filings.filing_entities import (
     FILING_ENTITIES_SPEC,
@@ -66,8 +64,6 @@ class FilingEntitiesStageSummary:
     entities_inserted: int = 0
     entities_skipped: int = 0
     entities_failed: int = 0
-    snapshot_before: int | None = None
-    snapshot_after: int | None = None
 
 
 def _read_header(parent: FilingRecord, bronze: SecBronze) -> RawSecHeader:
@@ -222,12 +218,7 @@ def _run_filing_entities(
     )
     summary.filings_considered = len(parents)
 
-    table, created = FILING_ENTITIES_SPEC.open(catalog, data_dir)
-    logger.info(
-        "filing_entities_table_created" if created else "filing_entities_table_loaded",
-        location=table.location(),
-    )
-    summary.snapshot_before = summary.snapshot_after = current_snapshot_id(table)
+    table, _ = FILING_ENTITIES_SPEC.open(catalog, data_dir)
     stored = read_filing_entity_groups(table)
 
     with timed_operation("filing_entities.parse", filings=len(parents)):
@@ -240,9 +231,8 @@ def _run_filing_entities(
         return
 
     new.sort(key=lambda r: (r.filing_date, r.filing_id, r.entity_ordinal))
-    if new:
-        with timed_operation("filing_entities.write", records=len(new)):
-            append_rows(table, new, FILING_ENTITIES_ARROW_SCHEMA)
+    with timed_operation("filing_entities.write", records=len(new)):
+        append_verified(table, new, FILING_ENTITIES_ARROW_SCHEMA, "filing_entity_id")
     summary.filings_inserted = len({record.filing_id for record in new})
     summary.entities_inserted = len(new)
     logger.info(
@@ -252,13 +242,6 @@ def _run_filing_entities(
     )
 
     with timed_operation("filing_entities.verify"):
-        summary.snapshot_after = verify_append(
-            table,
-            key_column="filing_entity_id",
-            expected_rows=sum(len(group) for group in stored.values()) + len(new),
-            inserted_keys=[record.filing_entity_id for record in new],
-            snapshot_before=summary.snapshot_before,
-        )
         _verify_stored_groups(table, parsed)
     summary.status = "completed"
 

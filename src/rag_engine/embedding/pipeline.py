@@ -18,13 +18,10 @@ from src.data_pipeline.contracts.native_rag.embeddings import (
     embedding_id_for,
 )
 from src.data_pipeline.storage.iceberg import (
-    append_rows,
-    current_snapshot_id,
+    append_verified,
     open_gold_catalog,
     scan_batches,
-    snapshot_total,
     table_years,
-    verify_append,
     year_filter,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
@@ -207,16 +204,7 @@ class _Run:
         # Taken out before the write: whatever happens next, these rows are
         # never appended twice (a failed write is re-embedded by the next run).
         self.rows = []
-        before = current_snapshot_id(self.table)
-        expected = snapshot_total(self.table, "total-records") + len(rows)
-        append_rows(self.table, rows, EMBEDDINGS_ARROW_SCHEMA)
-        verify_append(
-            self.table,
-            key_column="embedding_id",
-            expected_rows=expected,
-            inserted_keys=[r.embedding_id for r in rows],
-            snapshot_before=before,
-        )
+        append_verified(self.table, rows, EMBEDDINGS_ARROW_SCHEMA, "embedding_id")
         self.summary.commits += 1
         logger.info(
             "native_rag_embeddings_committed",

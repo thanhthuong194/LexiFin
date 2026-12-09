@@ -60,20 +60,11 @@ from src.data_pipeline.pipelines.sec_filings import (
     xbrl_core_extraction,
     xbrl_instance_loading,
 )
-from src.data_pipeline.pipelines.sec_filings import (
-    document_tables as document_tables_stage,
-)
-from src.data_pipeline.pipelines.sec_filings import documents as documents_stage
-from src.data_pipeline.pipelines.sec_filings import narrative as narrative_stage
-from src.data_pipeline.pipelines.sec_filings import xbrl_core as xbrl_core_stage
-from src.data_pipeline.pipelines.sec_filings import (
-    xbrl_enrichment as xbrl_enrichment_stage,
-)
-from src.data_pipeline.pipelines.sec_filings import xbrl_facts as xbrl_facts_stage
 from src.data_pipeline.pipelines.sec_filings.bronze_to_silver import (
     SilverRunResult,
     run_sec_filings_silver,
 )
+from src.data_pipeline.storage import iceberg
 from src.data_pipeline.storage.bronze import sha256_file
 from src.data_pipeline.storage.iceberg import append_rows, open_silver_catalog
 from src.data_pipeline.storage.sec_filings.filing_entities import (
@@ -197,6 +188,16 @@ def _write_bronze(data_dir: Path, write_sec_filing) -> None:
     manifest.write_text(json.dumps(entry) + "\n")
 
 
+def _before(result: SilverRunResult, table: str) -> int | None:
+    state = result.tables_before[table]
+    return None if state is None else state.snapshot_id
+
+
+def _after(result: SilverRunResult, table: str) -> int | None:
+    state = result.tables_after[table]
+    return None if state is None else state.snapshot_id
+
+
 def _run_only(data_dir: Path, stage: str) -> SilverRunResult:
     return run_sec_filings_silver(data_dir, from_stage=stage, to_stage=stage)
 
@@ -259,8 +260,8 @@ def test_first_run_writes_partitioned_rows(tmp_path: Path, write_sec_filing) -> 
     assert (first.filings.discovered, first.filings.parsed) == (3, 3)
     assert (first.filings.inserted, first.filings.skipped) == (3, 0)
     assert (first.filings.conflicts, first.filings.failed) == (0, 0)
-    assert first.filings.snapshot_before is None
-    assert first.filings.snapshot_after is not None
+    assert _before(first, FILINGS) is None
+    assert _after(first, FILINGS) is not None
 
     table = _table(tmp_path, FILINGS)
     assert table.location() == str(tmp_path / "silver" / "sec_filings" / "filings")
@@ -300,8 +301,8 @@ def test_documents_inventory_every_block_with_exact_offsets(
     assert (documents.documents_inserted, documents.documents_skipped) == (18, 0)
     assert (documents.filings_conflicted, documents.documents_failed) == (0, 0)
     assert documents.document_count_mismatches == 0
-    assert documents.snapshot_before is None
-    assert documents.snapshot_after is not None
+    assert _before(first, DOCUMENTS) is None
+    assert _after(first, DOCUMENTS) is not None
 
     table = _table(tmp_path, DOCUMENTS)
     assert table.location() == str(tmp_path / "silver" / "sec_filings" / "documents")
@@ -366,8 +367,8 @@ def test_filing_entities_record_every_entity_block(
     assert (entities.filings_inserted, entities.filings_skipped) == (3, 0)
     assert (entities.entities_inserted, entities.entities_skipped) == (4, 0)
     assert (entities.filings_conflicted, entities.entities_failed) == (0, 0)
-    assert entities.snapshot_before is None
-    assert entities.snapshot_after is not None
+    assert _before(first, ENTITIES) is None
+    assert _after(first, ENTITIES) is not None
 
     table = _table(tmp_path, ENTITIES)
     assert table.location() == str(
@@ -421,8 +422,8 @@ def test_new_year_and_backfill_append_into_their_year_partitions(
     new_year = run_sec_filings_silver(tmp_path)
 
     assert (new_year.filings.inserted, new_year.filings.skipped) == (1, 3)
-    assert new_year.filings.snapshot_before == first.filings.snapshot_after
-    assert new_year.filings.snapshot_after != new_year.filings.snapshot_before
+    assert _before(new_year, FILINGS) == _after(first, FILINGS)
+    assert _after(new_year, FILINGS) != _before(new_year, FILINGS)
     assert _rows_per_year(_table(tmp_path, FILINGS)) == {2024: 1, 2025: 2, 2026: 1}
     assert new_year.documents is not None
     assert (
@@ -522,18 +523,14 @@ def test_filing_checksum_conflict_rejects_both_stages(
     assert result.filings.status == "rejected"
     assert (result.filings.inserted, result.filings.skipped) == (0, 2)
     assert result.filings.conflicts == 1
-    assert (
-        result.filings.snapshot_after
-        == result.filings.snapshot_before
-        == first.filings.snapshot_after
-    )
+    assert _after(result, FILINGS) == _before(result, FILINGS) == _after(first, FILINGS)
     assert result.documents is None
     table = _table(tmp_path, FILINGS)
-    assert table.current_snapshot().snapshot_id == first.filings.snapshot_after
+    assert table.current_snapshot().snapshot_id == _after(first, FILINGS)
     assert table.scan().to_arrow().num_rows == 3
     assert first.documents is not None
     documents = _table(tmp_path, DOCUMENTS)
-    assert documents.current_snapshot().snapshot_id == first.documents.snapshot_after
+    assert documents.current_snapshot().snapshot_id == _after(first, DOCUMENTS)
     assert documents.scan().to_arrow().num_rows == 18
     assert result.filing_entities is None
     assert result.narrative is None
@@ -576,11 +573,13 @@ def test_rerun_builds_documents_missing_after_a_failed_documents_stage(
 ) -> None:
     _write_bronze(tmp_path, write_sec_filing)
 
-    def fail_append(*_args: object) -> None:
-        raise OSError("disk full")
+    def fail_append(table: Table, rows, arrow_schema) -> None:
+        if arrow_schema is DOCUMENTS_ARROW_SCHEMA:
+            raise OSError("disk full")
+        append_rows(table, rows, arrow_schema)
 
     with monkeypatch.context() as patch:
-        patch.setattr(documents_stage, "append_rows", fail_append)
+        patch.setattr(iceberg, "append_rows", fail_append)
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     assert _table(tmp_path, FILINGS).scan().to_arrow().num_rows == 3
@@ -788,8 +787,7 @@ def test_narrative_builds_sections_and_blocks(tmp_path: Path, write_sec_filing) 
         BLOCK_ROWS,
     )
     assert (narrative.root_only_documents, narrative.duplicate_section_codes) == (0, 0)
-    assert narrative.sections_snapshot_before is None
-    assert narrative.content_blocks_snapshot_before is None
+    assert (_before(first, SECTIONS), _before(first, BLOCKS)) == (None, None)
     for identifier, schema in (
         (SECTIONS, SECTIONS_ARROW_SCHEMA),
         (BLOCKS, CONTENT_BLOCKS_ARROW_SCHEMA),
@@ -851,7 +849,7 @@ def test_narrative_resumes_blocks_after_a_failed_blocks_commit(
         append_rows(table, rows, arrow_schema)
 
     with monkeypatch.context() as patch:
-        patch.setattr(narrative_stage, "append_rows", append_sections_only)
+        patch.setattr(iceberg, "append_rows", append_sections_only)
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     sections_snapshot = _snapshot(tmp_path, SECTIONS)
@@ -960,8 +958,8 @@ def test_one_invalid_candidate_blocks_every_new_narrative(
         1,
         0,
     )
-    assert _snapshot(tmp_path, SECTIONS) == first.narrative.sections_snapshot_after
-    assert _snapshot(tmp_path, BLOCKS) == first.narrative.content_blocks_snapshot_after
+    assert _snapshot(tmp_path, SECTIONS) == _after(first, SECTIONS)
+    assert _snapshot(tmp_path, BLOCKS) == _after(first, BLOCKS)
     assert set(_rows_by_document(tmp_path, SECTIONS)) == set(EXPECTED_CODES)
 
 
@@ -1022,8 +1020,8 @@ def test_document_tables_link_each_table_block_and_reruns_skip(
         rerun.document_tables.documents_inserted,
     ) == (2, 1, 0)
     assert (_snapshot(tmp_path, TABLES), _snapshot(tmp_path, CELLS)) == (
-        summary.tables_snapshot_after,
-        summary.cells_snapshot_after,
+        _after(first, TABLES),
+        _after(first, CELLS),
     )
     assert _table(tmp_path, TABLES).scan().to_arrow().num_rows == TABLE_ROWS
     assert _table(tmp_path, CELLS).scan().to_arrow().num_rows == CELL_ROWS
@@ -1040,7 +1038,7 @@ def test_tables_only_state_resumes_cells_without_new_tables(
         append_rows(table, rows, arrow_schema)
 
     with monkeypatch.context() as patch:
-        patch.setattr(document_tables_stage, "append_rows", append_tables_only)
+        patch.setattr(iceberg, "append_rows", append_tables_only)
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     tables_snapshot = _snapshot(tmp_path, TABLES)
@@ -1223,7 +1221,7 @@ def test_document_links_reference_source_and_target_documents_and_reruns_skip(
     # Complete groups are not re-read; documents without links are parsed again.
     assert len(read) == 7
     assert {TEN_K_DOCUMENT, EIGHT_K_DOCUMENT}.isdisjoint(read)
-    assert _snapshot(tmp_path, LINKS) == summary.snapshot_after
+    assert _snapshot(tmp_path, LINKS) == _after(first, LINKS)
     assert _table(tmp_path, LINKS).scan().to_arrow().num_rows == LINK_ROWS
 
 
@@ -1340,9 +1338,9 @@ def test_xbrl_core_builds_instances_contexts_and_units_and_reruns_skip(
         0,
     )
     assert _xbrl_snapshots(tmp_path) == (
-        summary.instances_snapshot_after,
-        summary.contexts_snapshot_after,
-        summary.units_snapshot_after,
+        _after(first, INSTANCES),
+        _after(first, CONTEXTS),
+        _after(first, UNITS),
     )
 
 
@@ -1358,7 +1356,7 @@ def test_xbrl_core_recovers_child_groups_after_a_failed_commit(
         append_rows(table, rows, arrow_schema)
 
     with monkeypatch.context() as patch:
-        patch.setattr(xbrl_core_stage, "append_rows", fail_on)
+        patch.setattr(iceberg, "append_rows", fail_on)
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     committed = _xbrl_snapshots(tmp_path)
@@ -1498,7 +1496,7 @@ def test_filing_without_xbrl_gets_no_instance_and_reruns_quietly(
         1,
         3,
     )
-    assert _xbrl_snapshots(tmp_path)[0] == first.xbrl_core.instances_snapshot_after
+    assert _xbrl_snapshots(tmp_path)[0] == _after(first, INSTANCES)
     stored = _table(tmp_path, INSTANCES).scan().to_arrow()["filing_id"].to_pylist()
     assert "sec:0000320193-26-000001" not in stored
 
@@ -1671,8 +1669,8 @@ def test_xbrl_facts_build_concepts_and_fact_occurrences_and_reruns_skip(
         0,
     )
     assert _facts_snapshots(tmp_path) == (
-        summary.concepts_snapshot_after,
-        summary.facts_snapshot_after,
+        _after(first, CONCEPTS),
+        _after(first, FACTS),
     )
     assert len(_rows(tmp_path, FACTS)) == FACT_ROWS
 
@@ -1705,7 +1703,7 @@ def test_new_instance_appends_only_its_new_concepts_and_fact_group(
     tmp_path: Path, write_sec_filing
 ) -> None:
     _write_bronze(tmp_path, write_sec_filing)
-    first = run_sec_filings_silver(tmp_path).xbrl_facts
+    first = run_sec_filings_silver(tmp_path)
     stored = {row["fact_id"]: row for row in _rows(tmp_path, FACTS)}
     _write_dei_filing(tmp_path, write_sec_filing)
     _warm_dei_cache(tmp_path)
@@ -1719,8 +1717,8 @@ def test_new_instance_appends_only_its_new_concepts_and_fact_group(
     assert (summary.concepts_inserted, summary.standard_concepts) == (1, 1)
     assert summary.facts_inserted == 1
     for table, before in (
-        (CONCEPTS, first.concepts_snapshot_after),
-        (FACTS, first.facts_snapshot_after),
+        (CONCEPTS, _after(first, CONCEPTS)),
+        (FACTS, _after(first, FACTS)),
     ):
         assert _table(tmp_path, table).current_snapshot().parent_snapshot_id == before
     facts = {row["fact_id"]: row for row in _rows(tmp_path, FACTS)}
@@ -1804,7 +1802,7 @@ def test_concepts_only_commit_is_recovered_without_new_concepts(
         append_rows(table, rows, arrow_schema)
 
     with monkeypatch.context() as patch:
-        patch.setattr(xbrl_facts_stage, "append_rows", fail_facts)
+        patch.setattr(iceberg, "append_rows", fail_facts)
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     concepts_snapshot, facts_snapshot = _facts_snapshots(tmp_path)
@@ -2111,8 +2109,8 @@ def test_xbrl_enrichment_builds_dimensions_and_footnotes_and_reruns_skip(
         rerun.xbrl_enrichment.instances_inserted,
     ) == (3, 0)
     assert _enrichment_snapshots(tmp_path) == (
-        summary.dimensions_snapshot_after,
-        summary.footnotes_snapshot_after,
+        _after(first, DIMENSIONS),
+        _after(first, FOOTNOTES),
     )
     assert (len(_rows(tmp_path, DIMENSIONS)), len(_rows(tmp_path, FOOTNOTES))) == (2, 3)
 
@@ -2135,8 +2133,6 @@ EXPECTED_FIRST_ENRICHMENT = {
     "footnote_relationships_inserted": 3,
     "unique_footnote_resources": 2,
     "empty_footnotes": 0,
-    "dimensions_snapshot_before": None,
-    "footnotes_snapshot_before": None,
 }
 
 
@@ -2157,7 +2153,7 @@ def test_new_instance_appends_only_its_dimensions_and_footnotes(
     tmp_path: Path, write_sec_filing
 ) -> None:
     _write_bronze(tmp_path, write_sec_filing)
-    first = run_sec_filings_silver(tmp_path).xbrl_enrichment
+    first = run_sec_filings_silver(tmp_path)
     stored = (_rows(tmp_path, DIMENSIONS), _rows(tmp_path, FOOTNOTES))
     new_instance = _write_second_ten_k(tmp_path, write_sec_filing)
 
@@ -2172,8 +2168,8 @@ def test_new_instance_appends_only_its_dimensions_and_footnotes(
         3,
     )
     for table, before in (
-        (DIMENSIONS, first.dimensions_snapshot_after),
-        (FOOTNOTES, first.footnotes_snapshot_after),
+        (DIMENSIONS, _after(first, DIMENSIONS)),
+        (FOOTNOTES, _after(first, FOOTNOTES)),
     ):
         assert _table(tmp_path, table).current_snapshot().parent_snapshot_id == before
     dimensions, footnotes = _rows(tmp_path, DIMENSIONS), _rows(tmp_path, FOOTNOTES)
@@ -2197,7 +2193,7 @@ def test_dimensions_only_commit_resumes_footnotes(
 ) -> None:
     _write_bronze(tmp_path, write_sec_filing)
     with monkeypatch.context() as patch:
-        patch.setattr(xbrl_enrichment_stage, "append_rows", _fail_footnotes)
+        patch.setattr(iceberg, "append_rows", _fail_footnotes)
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
     dimensions_snapshot, footnotes_snapshot = _enrichment_snapshots(tmp_path)

@@ -169,8 +169,8 @@ def test_unparsed_exhibit_index_writes_nothing_for_the_filing(
         summary.status,
         summary.filings_with_exhibit_index,
         summary.filings_without_exhibit_table,
-        summary.snapshot_after,
-    ) == ("completed", 0, 1, None)
+        summary.entries_inserted,
+    ) == ("completed", 0, 1, 0)
     assert _entries(tmp_path) == []
 
 
