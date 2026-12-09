@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 from pyiceberg.catalog import Catalog
@@ -55,10 +54,13 @@ from src.data_pipeline.storage.sec_filings.xbrl_core import (
     XBRL_UNITS_TABLE,
     read_instance_groups,
 )
-from src.utils.logger import get_logger, log_context
+from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 _KEYS = {
     XBRL_INSTANCES_TABLE: "instance_id",
@@ -107,7 +109,6 @@ class XbrlCoreStageSummary:
     forever_contexts: int = 0
     simple_units: int = 0
     divide_units: int = 0
-    duration_seconds: float = 0.0
     instances_snapshot_before: int | None = None
     instances_snapshot_after: int | None = None
     contexts_snapshot_before: int | None = None
@@ -389,9 +390,7 @@ def _run_xbrl(
     summary.status = "completed"
 
 
-def run_xbrl_core_stage(
-    data_dir: Path, processed_at: datetime, bronze: SecBronze | None = None
-) -> XbrlCoreStageSummary:
+def run_xbrl_core(context: StageContext) -> XbrlCoreStageSummary:
     """Build `xbrl_instances`, `xbrl_contexts` and `xbrl_units` from XBRL sources.
 
     Filings are classified against the three tables before reading Bronze:
@@ -402,36 +401,12 @@ def run_xbrl_core_stage(
     the run before the first write. Candidates are validated and committed
     in batches of FILINGS_PER_COMMIT filings: instances, then contexts, then
     units, each verified after its append. An invalid filing rejects its
-    batch; earlier batches stay committed. Unexpected errors are logged and
-    raised.
+    batch; earlier batches stay committed.
     """
 
-    started = perf_counter()
     summary = XbrlCoreStageSummary()
-    with log_context(source="sec_filings"):
-        logger.info("xbrl_core_stage_started")
-        try:
-            with (
-                timed_operation("xbrl_core.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_xbrl(
-                    catalog,
-                    data_dir,
-                    (bronze or SecBronze.under(data_dir), processed_at),
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "xbrl_core_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("xbrl_core_stage_completed", **asdict(summary))
-        else:
-            logger.error("xbrl_core_stage_failed", **asdict(summary))
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_xbrl(
+            catalog, context.data_dir, (context.bronze, context.processed_at), summary
+        )
     return summary

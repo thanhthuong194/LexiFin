@@ -6,7 +6,7 @@ import shutil
 import sys
 from collections import Counter
 from dataclasses import asdict, fields, replace
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -71,6 +71,7 @@ from src.data_pipeline.pipelines.sec_filings import (
 )
 from src.data_pipeline.pipelines.sec_filings import xbrl_facts as xbrl_facts_stage
 from src.data_pipeline.pipelines.sec_filings.bronze_to_silver import (
+    SilverRunResult,
     run_sec_filings_silver,
 )
 from src.data_pipeline.storage.bronze import sha256_file
@@ -194,6 +195,10 @@ def _write_bronze(data_dir: Path, write_sec_filing) -> None:
         "recorded_at": "2026-09-23T07:58:19Z",
     }
     manifest.write_text(json.dumps(entry) + "\n")
+
+
+def _run_only(data_dir: Path, stage: str) -> SilverRunResult:
+    return run_sec_filings_silver(data_dir, from_stage=stage, to_stage=stage)
 
 
 def _write_new_year_filing(data_dir: Path, write_sec_filing) -> None:
@@ -1885,15 +1890,7 @@ def test_xbrl_facts_reject_the_batch_before_any_write(
     before = _facts_snapshots(tmp_path)
     capsys.readouterr()
 
-    summary = xbrl_facts_stage.run_xbrl_facts_stage(
-        tmp_path,
-        datetime.now(UTC),
-        ProcessorSettings(
-            cache_dir=tmp_path / "_cache" / "arelle",
-            allow_network=False,
-            http_user_agent=None,
-        ),
-    )
+    summary = _run_only(tmp_path, "xbrl_facts").xbrl_facts
 
     assert summary.status == "rejected"
     assert (summary.instances_conflicted + summary.instances_failed) == 1
@@ -1912,15 +1909,7 @@ def test_changed_stored_extension_concept_keeps_it_with_a_warning(
     _change_stored_concept(tmp_path, "Revenue")
     capsys.readouterr()
 
-    summary = xbrl_facts_stage.run_xbrl_facts_stage(
-        tmp_path,
-        datetime.now(UTC),
-        ProcessorSettings(
-            cache_dir=tmp_path / "_cache" / "arelle",
-            allow_network=False,
-            http_user_agent=None,
-        ),
-    )
+    summary = _run_only(tmp_path, "xbrl_facts").xbrl_facts
 
     assert summary.status == "completed"
     assert (summary.instances_inserted, summary.concepts_inserted) == (1, 0)
@@ -2292,9 +2281,7 @@ def test_xbrl_enrichment_rejects_the_batch_before_any_write(
     before = _enrichment_snapshots(tmp_path)
     capsys.readouterr()
 
-    summary = xbrl_enrichment_stage.run_xbrl_enrichment_stage(
-        tmp_path, datetime.now(UTC), _settings(tmp_path)
-    )
+    summary = _run_only(tmp_path, "xbrl_enrichment").xbrl_enrichment
 
     assert summary.status == "rejected"
     assert summary.instances_conflicted >= 1

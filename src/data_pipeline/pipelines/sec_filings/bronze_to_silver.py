@@ -185,11 +185,7 @@ class SilverRunResult:
             "failed_stage": self.failed_stage,
             # Stages reject whole groups (filings, documents, instances...)
             # before writing; the failed stage's own counters say which.
-            "failed_stage_summary": (
-                vars(failed)
-                if failed is not None and not isinstance(failed, SilverAuditReport)
-                else None
-            ),
+            "failed_stage_summary": None if failed is None else _counters(failed),
             "table_problems": list(self.table_problems),
             "tables_created": [
                 table
@@ -210,6 +206,12 @@ class SilverRunResult:
             },
             **_integrity_summary(audit),
         }
+
+
+def _counters(outcome: StageOutcome) -> dict[str, Any] | None:
+    """A table stage's summary fields; None for the integrity audit's report."""
+
+    return None if isinstance(outcome, SilverAuditReport) else dict(vars(outcome))
 
 
 def _integrity_summary(audit: SilverAuditReport | None) -> dict[str, Any]:
@@ -307,7 +309,7 @@ def _run_stage(
         raise
     outcomes[stage.name] = outcome
     fields = {
-        "status": outcome.status,
+        **(_counters(outcome) or {"status": outcome.status}),
         "duration_seconds": round(perf_counter() - started, 3),
     }
     if outcome.status in SUCCEEDED:

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 from pyiceberg.catalog import Catalog
@@ -67,6 +66,9 @@ from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
 
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
+
 # Documents parsed, validated and committed together: memory holds one
 # batch's sections and blocks, and each batch is one commit per table.
 DOCUMENTS_PER_COMMIT = 200
@@ -106,7 +108,6 @@ class NarrativeStageSummary:
     extracted_characters: int = 0
     root_only_documents: int = 0
     duplicate_section_codes: int = 0
-    duration_seconds: float = 0.0
     sections_snapshot_before: int | None = None
     sections_snapshot_after: int | None = None
     content_blocks_snapshot_before: int | None = None
@@ -554,9 +555,7 @@ def _run_narrative(
     summary.status = "completed"
 
 
-def run_narrative_stage(
-    data_dir: Path, processed_at: datetime, bronze: SecBronze | None = None
-) -> NarrativeStageSummary:
+def run_narrative(context: StageContext) -> NarrativeStageSummary:
     """Build `sec_filings.sections` and `sec_filings.content_blocks` together.
 
     Every narrative document of `sec_filings.documents` (primary HTML and
@@ -567,35 +566,11 @@ def run_narrative_stage(
     first, verified, then blocks, so a failed blocks commit is resumed by the
     next run. An invalid document rejects its batch before that batch's first
     write; earlier batches stay committed and are skipped by the next run.
-    Unexpected errors are logged and re-raised.
     """
 
-    started = perf_counter()
     summary = NarrativeStageSummary()
-    with log_context(source="sec_filings"):
-        logger.info("narrative_stage_started")
-        try:
-            with (
-                timed_operation("narrative.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_narrative(
-                    catalog,
-                    data_dir,
-                    (bronze or SecBronze.under(data_dir), processed_at),
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "narrative_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("narrative_stage_completed", **asdict(summary))
-        else:
-            logger.error("narrative_stage_failed", **asdict(summary))
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_narrative(
+            catalog, context.data_dir, (context.bronze, context.processed_at), summary
+        )
     return summary

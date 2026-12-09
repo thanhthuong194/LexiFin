@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
 from pyiceberg.table import Table
@@ -36,7 +35,6 @@ from src.data_pipeline.storage.iceberg import (
 )
 from src.data_pipeline.storage.sec_filings.documents import (
     DOCUMENTS_SPEC,
-    DOCUMENTS_TABLE,
 )
 from src.data_pipeline.storage.sec_filings.filings import (
     FILINGS_SPEC,
@@ -50,6 +48,9 @@ from src.utils.logger import get_logger, log_context
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 # Filings whose submissions are parsed, validated and committed together.
 FILINGS_PER_COMMIT = 500
@@ -77,7 +78,6 @@ class DocumentsStageSummary:
     documents_skipped: int = 0
     documents_failed: int = 0
     document_count_mismatches: int = 0
-    duration_seconds: float = 0.0
     snapshot_before: int | None = None
     snapshot_after: int | None = None
 
@@ -303,11 +303,7 @@ def _run_documents(
     summary.status = "completed"
 
 
-def run_documents_stage(
-    data_dir: Path,
-    processed_at: datetime,
-    bronze: SecBronze | None = None,
-) -> DocumentsStageSummary:
+def run_documents(context: StageContext) -> DocumentsStageSummary:
     """Inventory the `<DOCUMENT>` blocks of every filing in `sec_filings.filings`.
 
     Filings whose documents are already stored completely (judged by group
@@ -315,35 +311,12 @@ def run_documents_stage(
     rejects the run before the first write. The others are parsed one
     submission at a time and committed in batches of FILINGS_PER_COMMIT. An
     invalid filing rejects its batch before that batch's write; earlier
-    batches stay committed. Unexpected errors are logged and re-raised.
+    batches stay committed.
     """
 
-    started = perf_counter()
     summary = DocumentsStageSummary()
-    with log_context(source="sec_filings", table=DOCUMENTS_TABLE):
-        logger.info("documents_stage_started")
-        try:
-            with (
-                timed_operation("documents.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_documents(
-                    catalog,
-                    data_dir,
-                    (bronze or SecBronze.under(data_dir), processed_at),
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "documents_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("documents_stage_completed", **asdict(summary))
-        else:
-            logger.error("documents_stage_failed", **asdict(summary))
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_documents(
+            catalog, context.data_dir, (context.bronze, context.processed_at), summary
+        )
     return summary

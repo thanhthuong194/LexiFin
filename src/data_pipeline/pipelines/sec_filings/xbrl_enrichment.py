@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
 from pyiceberg.table import Table
@@ -72,10 +71,13 @@ from src.data_pipeline.transforms.sec_filings.xbrl_dimensions import (
     expected_dimension_count,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_processor import ProcessorSettings
-from src.utils.logger import get_logger, log_context
+from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 # Instances loaded with their DTS, validated and committed together.
 INSTANCES_PER_COMMIT = 100
@@ -116,7 +118,6 @@ class XbrlEnrichmentStageSummary:
     dimensions_snapshot_after: int | None = None
     footnotes_snapshot_before: int | None = None
     footnotes_snapshot_after: int | None = None
-    duration_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -393,12 +394,7 @@ def _run_enrichment(
     summary.status = "completed"
 
 
-def run_xbrl_enrichment_stage(
-    data_dir: Path,
-    processed_at: datetime,
-    settings: ProcessorSettings,
-    bronze: SecBronze | None = None,
-) -> XbrlEnrichmentStageSummary:
+def run_xbrl_enrichment(context: StageContext) -> XbrlEnrichmentStageSummary:
     """Build `xbrl_dimensions` and `xbrl_fact_footnotes` from the stored XBRL rows.
 
     Instances whose rows are complete in both tables (or that declare no
@@ -408,41 +404,16 @@ def run_xbrl_enrichment_stage(
     any conflict rejects the run before the first write. Instances are loaded
     and committed in batches of INSTANCES_PER_COMMIT: dimensions, then
     footnote relationships, appended and re-read. A conflict or failure
-    rejects its batch; earlier batches stay committed. Unexpected errors are
-    logged and raised.
+    rejects its batch; earlier batches stay committed.
     """
 
-    started = perf_counter()
     summary = XbrlEnrichmentStageSummary()
-    with log_context(source="sec_filings"):
-        logger.info(
-            "xbrl_enrichment_stage_started",
-            taxonomy_cache_dir=str(settings.cache_dir),
-            allow_taxonomy_network=settings.allow_network,
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_enrichment(
+            catalog,
+            (context.data_dir, context.bronze),
+            context.taxonomy,
+            context.processed_at,
+            summary,
         )
-        try:
-            with (
-                timed_operation("xbrl_enrichment.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_enrichment(
-                    catalog,
-                    (data_dir, bronze or SecBronze.under(data_dir)),
-                    settings,
-                    processed_at,
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "xbrl_enrichment_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("xbrl_enrichment_stage_completed", **asdict(summary))
-        else:
-            logger.error("xbrl_enrichment_stage_failed", **asdict(summary))
     return summary

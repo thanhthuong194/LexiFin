@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from time import perf_counter
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pyiceberg.catalog import Catalog
 from pyiceberg.table import Table
@@ -65,10 +64,13 @@ from src.data_pipeline.storage.sec_filings.documents import (
     DOCUMENTS_SPEC,
     read_narrative_documents,
 )
-from src.utils.logger import get_logger, log_context
+from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 # Documents parsed, validated and committed together: memory holds one
 # batch's tables and cells (~5 KB per cell), and each batch is one commit per
@@ -117,7 +119,6 @@ class DocumentTablesStageSummary:
     cells_written: int = 0
     empty_cells: int = 0
     invalid_span_warnings: int = 0
-    duration_seconds: float = 0.0
     tables_snapshot_before: int | None = None
     tables_snapshot_after: int | None = None
     cells_snapshot_before: int | None = None
@@ -432,9 +433,7 @@ def _run_tables(
     summary.status = "completed"
 
 
-def run_document_tables_stage(
-    data_dir: Path, processed_at: datetime, bronze: SecBronze | None = None
-) -> DocumentTablesStageSummary:
+def run_document_tables(context: StageContext) -> DocumentTablesStageSummary:
     """Build `sec_filings.document_tables` and `sec_filings.document_table_cells`.
 
     Every `table` content block gets one table row and its cells. Documents
@@ -445,35 +444,11 @@ def run_document_tables_stage(
     verified, then cells, so a failed cells commit is resumed by the next
     run. An invalid document rejects its batch before that batch's first
     write; earlier batches stay committed.
-    Unexpected errors are logged and re-raised.
     """
 
-    started = perf_counter()
     summary = DocumentTablesStageSummary()
-    with log_context(source="sec_filings"):
-        logger.info("tables_stage_started")
-        try:
-            with (
-                timed_operation("tables.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_tables(
-                    catalog,
-                    data_dir,
-                    (bronze or SecBronze.under(data_dir), processed_at),
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "tables_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("tables_stage_completed", **asdict(summary))
-        else:
-            logger.error("tables_stage_failed", **asdict(summary))
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_tables(
+            catalog, context.data_dir, (context.bronze, context.processed_at), summary
+        )
     return summary

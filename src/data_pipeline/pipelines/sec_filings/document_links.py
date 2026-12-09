@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
 from pyiceberg.table import Table
@@ -38,13 +37,15 @@ from src.data_pipeline.storage.iceberg import (
 )
 from src.data_pipeline.storage.sec_filings.document_links import (
     DOCUMENT_LINKS_SPEC,
-    DOCUMENT_LINKS_TABLE,
 )
 from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_SPEC
-from src.utils.logger import get_logger, log_context
+from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 # Filings whose HTML documents are parsed, validated and committed together.
 FILINGS_PER_COMMIT = 50
@@ -76,7 +77,6 @@ class DocumentLinksStageSummary:
     links_ambiguous: int = 0
     links_not_applicable: int = 0
     links_external: int = 0
-    duration_seconds: float = 0.0
     snapshot_before: int | None = None
     snapshot_after: int | None = None
 
@@ -308,9 +308,7 @@ def _run_links(
     summary.status = "completed"
 
 
-def run_document_links_stage(
-    data_dir: Path, processed_at: datetime, bronze: SecBronze | None = None
-) -> DocumentLinksStageSummary:
+def run_document_links(context: StageContext) -> DocumentLinksStageSummary:
     """Build `sec_filings.document_links` from every HTML document.
 
     Complete stored groups, judged by their summaries, are skipped without
@@ -319,35 +317,12 @@ def run_document_links_stage(
     its `<a href>` elements resolved against the documents of its filing, in
     batches of FILINGS_PER_COMMIT filings, one commit each. An invalid source
     rejects its batch before that batch's write; earlier batches stay
-    committed. Unexpected errors are logged and re-raised.
+    committed.
     """
 
-    started = perf_counter()
     summary = DocumentLinksStageSummary()
-    with log_context(source="sec_filings", table=DOCUMENT_LINKS_TABLE):
-        logger.info("document_links_stage_started")
-        try:
-            with (
-                timed_operation("document_links.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_links(
-                    catalog,
-                    data_dir,
-                    (bronze or SecBronze.under(data_dir), processed_at),
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "document_links_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("document_links_stage_completed", **asdict(summary))
-        else:
-            logger.error("document_links_stage_failed", **asdict(summary))
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_links(
+            catalog, context.data_dir, (context.bronze, context.processed_at), summary
+        )
     return summary

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
 from pyiceberg.table import Table
@@ -24,7 +23,6 @@ from src.data_pipeline.storage.iceberg import (
 )
 from src.data_pipeline.storage.sec_filings.filing_entities import (
     FILING_ENTITIES_SPEC,
-    FILING_ENTITIES_TABLE,
     read_filing_entity_groups,
 )
 from src.data_pipeline.storage.sec_filings.filings import (
@@ -39,10 +37,13 @@ from src.data_pipeline.transforms.sec_filings.filings import (
     RawSecHeader,
     read_raw_sec_header,
 )
-from src.utils.logger import get_logger, log_context
+from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 EntityGroups = Mapping[str, Sequence[FilingEntityRecord]]
 
@@ -65,7 +66,6 @@ class FilingEntitiesStageSummary:
     entities_inserted: int = 0
     entities_skipped: int = 0
     entities_failed: int = 0
-    duration_seconds: float = 0.0
     snapshot_before: int | None = None
     snapshot_after: int | None = None
 
@@ -263,46 +263,18 @@ def _run_filing_entities(
     summary.status = "completed"
 
 
-def run_filing_entities_stage(
-    data_dir: Path,
-    processed_at: datetime,
-    bronze: SecBronze | None = None,
-) -> FilingEntitiesStageSummary:
+def run_filing_entities(context: StageContext) -> FilingEntitiesStageSummary:
     """Record the entity-role blocks of every filing in `sec_filings.filings`.
 
     Every parent's SEC header is parsed (headers are small) and compared with
     the stored group: identical groups are skipped, new groups are appended in
     one commit, and any invalid header or differing stored group rejects the
-    batch without writing. Unexpected errors are logged and re-raised.
+    batch without writing.
     """
 
-    started = perf_counter()
     summary = FilingEntitiesStageSummary()
-    with log_context(source="sec_filings", table=FILING_ENTITIES_TABLE):
-        logger.info("filing_entities_stage_started")
-        try:
-            with (
-                timed_operation("filing_entities.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_filing_entities(
-                    catalog,
-                    data_dir,
-                    bronze or SecBronze.under(data_dir),
-                    processed_at,
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "filing_entities_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("filing_entities_stage_completed", **asdict(summary))
-        else:
-            logger.error("filing_entities_stage_failed", **asdict(summary))
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_filing_entities(
+            catalog, context.data_dir, context.bronze, context.processed_at, summary
+        )
     return summary

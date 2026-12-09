@@ -3,7 +3,6 @@ from __future__ import annotations
 import shutil
 from collections import Counter
 from dataclasses import asdict
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -347,9 +346,9 @@ def test_damaged_linkbase_state_rejects_the_batch_before_any_write(
     capsys.readouterr()
     caplog.clear()
 
-    summary = linkbases_stage.run_xbrl_linkbases_stage(
-        tmp_path, datetime.now(UTC), _settings(tmp_path)
-    )
+    summary = run_sec_filings_silver(
+        tmp_path, from_stage="xbrl_linkbases", to_stage="xbrl_linkbases"
+    ).xbrl_linkbases
 
     assert summary.status == "rejected"
     assert summary.instances_conflicted >= 1

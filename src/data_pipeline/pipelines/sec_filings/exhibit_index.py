@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 from pyiceberg.catalog import Catalog
@@ -44,7 +43,6 @@ from src.data_pipeline.storage.sec_filings.document_tables import (
 )
 from src.data_pipeline.storage.sec_filings.exhibits import (
     EXHIBITS_SPEC,
-    EXHIBITS_TABLE,
 )
 from src.data_pipeline.storage.sec_filings.filings import (
     FILINGS_SPEC,
@@ -59,10 +57,13 @@ from src.data_pipeline.transforms.sec_filings.exhibits import (
     is_exhibit_region,
     table_entries,
 )
-from src.utils.logger import get_logger, log_context
+from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 # Filings whose Exhibit Index entries are rebuilt, compared and committed
 # together; each batch reads only its filings' rows of the source tables.
@@ -94,7 +95,6 @@ class ExhibitIndexStageSummary:
     conflicting_links: int = 0
     snapshot_before: int | None = None
     snapshot_after: int | None = None
-    duration_seconds: float = 0.0
 
 
 @dataclass
@@ -378,9 +378,7 @@ def _run_exhibits(
     summary.status = "completed"
 
 
-def run_exhibit_index_stage(
-    data_dir: Path, processed_at: datetime
-) -> ExhibitIndexStageSummary:
+def run_exhibit_index(context: StageContext) -> ExhibitIndexStageSummary:
     """Build `sec_filings.exhibits` from the stored Exhibit Index tables.
 
     Reads the exhibit regions of the stored sections and their tables,
@@ -392,27 +390,7 @@ def run_exhibit_index_stage(
     and raised.
     """
 
-    started = perf_counter()
     summary = ExhibitIndexStageSummary()
-    with log_context(source="sec_filings", table=EXHIBITS_TABLE):
-        logger.info("exhibit_index_stage_started")
-        try:
-            with (
-                timed_operation("exhibit_index.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_exhibits(catalog, data_dir, processed_at, summary)
-        except Exception as error:
-            logger.error(
-                "exhibit_index_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("exhibit_index_stage_completed", **asdict(summary))
-        else:
-            logger.error("exhibit_index_stage_failed", **asdict(summary))
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_exhibits(catalog, context.data_dir, context.processed_at, summary)
     return summary

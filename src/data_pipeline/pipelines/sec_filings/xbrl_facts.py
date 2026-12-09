@@ -2,12 +2,11 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
-from time import perf_counter
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import pyarrow.compute as pc
 from pyiceberg.catalog import Catalog
@@ -62,10 +61,13 @@ from src.data_pipeline.storage.sec_filings.xbrl_facts import (
     read_refs_by_instance,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_processor import ProcessorSettings
-from src.utils.logger import get_logger, log_context
+from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 
 logger = get_logger(__name__)
+
+if TYPE_CHECKING:
+    from src.data_pipeline.pipelines.sec_filings.silver_stages import StageContext
 
 # Instances loaded with their DTS, validated and committed together.
 INSTANCES_PER_COMMIT = 100
@@ -107,7 +109,6 @@ class XbrlFactsStageSummary:
     aligned_cell_facts: int = 0
     unaligned_facts: int = 0
     normalization_warnings: int = 0
-    duration_seconds: float = 0.0
     concepts_snapshot_before: int | None = None
     concepts_snapshot_after: int | None = None
     facts_snapshot_before: int | None = None
@@ -341,12 +342,7 @@ def _run_facts(
     summary.status = "completed"
 
 
-def run_xbrl_facts_stage(
-    data_dir: Path,
-    processed_at: datetime,
-    settings: ProcessorSettings,
-    bronze: SecBronze | None = None,
-) -> XbrlFactsStageSummary:
+def run_xbrl_facts(context: StageContext) -> XbrlFactsStageSummary:
     """Build `xbrl_concepts` and `xbrl_facts` from the stored XBRL instances.
 
     Instances whose fact group is complete are skipped without loading XBRL.
@@ -356,41 +352,16 @@ def run_xbrl_facts_stage(
     summaries; any conflict rejects the run before the first write. Instances
     are loaded and committed in batches of INSTANCES_PER_COMMIT: new concepts,
     then facts, appended and re-read. A failure, conflict or missing taxonomy
-    rejects its batch; earlier batches stay committed. Unexpected errors are
-    logged and raised.
+    rejects its batch; earlier batches stay committed.
     """
 
-    started = perf_counter()
     summary = XbrlFactsStageSummary()
-    with log_context(source="sec_filings"):
-        logger.info(
-            "xbrl_facts_stage_started",
-            taxonomy_cache_dir=str(settings.cache_dir),
-            allow_taxonomy_network=settings.allow_network,
+    with open_silver_catalog(context.data_dir) as catalog:
+        _run_facts(
+            catalog,
+            (context.data_dir, context.bronze),
+            context.taxonomy,
+            context.processed_at,
+            summary,
         )
-        try:
-            with (
-                timed_operation("xbrl_facts.total"),
-                open_silver_catalog(data_dir) as catalog,
-            ):
-                _run_facts(
-                    catalog,
-                    (data_dir, bronze or SecBronze.under(data_dir)),
-                    settings,
-                    processed_at,
-                    summary,
-                )
-        except Exception as error:
-            logger.error(
-                "xbrl_facts_stage_failed",
-                error_type=type(error).__name__,
-                error=str(error),
-            )
-            raise
-
-        summary.duration_seconds = round(perf_counter() - started, 3)
-        if summary.status == "completed":
-            logger.info("xbrl_facts_stage_completed", **asdict(summary))
-        else:
-            logger.error("xbrl_facts_stage_failed", **asdict(summary))
     return summary

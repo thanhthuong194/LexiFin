@@ -7,27 +7,27 @@ from pathlib import Path
 from typing import Protocol
 
 from src.data_pipeline.pipelines.sec_filings.document_links import (
-    run_document_links_stage,
+    run_document_links,
 )
 from src.data_pipeline.pipelines.sec_filings.document_tables import (
-    run_document_tables_stage,
+    run_document_tables,
 )
-from src.data_pipeline.pipelines.sec_filings.documents import run_documents_stage
+from src.data_pipeline.pipelines.sec_filings.documents import run_documents
 from src.data_pipeline.pipelines.sec_filings.exhibit_index import (
-    run_exhibit_index_stage,
+    run_exhibit_index,
 )
 from src.data_pipeline.pipelines.sec_filings.filing_entities import (
-    run_filing_entities_stage,
+    run_filing_entities,
 )
-from src.data_pipeline.pipelines.sec_filings.filings import run_filings_stage
-from src.data_pipeline.pipelines.sec_filings.narrative import run_narrative_stage
-from src.data_pipeline.pipelines.sec_filings.xbrl_core import run_xbrl_core_stage
+from src.data_pipeline.pipelines.sec_filings.filings import run_filings
+from src.data_pipeline.pipelines.sec_filings.narrative import run_narrative
+from src.data_pipeline.pipelines.sec_filings.xbrl_core import run_xbrl_core
 from src.data_pipeline.pipelines.sec_filings.xbrl_enrichment import (
-    run_xbrl_enrichment_stage,
+    run_xbrl_enrichment,
 )
-from src.data_pipeline.pipelines.sec_filings.xbrl_facts import run_xbrl_facts_stage
+from src.data_pipeline.pipelines.sec_filings.xbrl_facts import run_xbrl_facts
 from src.data_pipeline.pipelines.sec_filings.xbrl_linkbases import (
-    run_xbrl_linkbases_stage,
+    run_xbrl_linkbases,
 )
 from src.data_pipeline.quality.sec_filings.silver_audit import (
     AuditOptions,
@@ -110,74 +110,68 @@ _TABLE_STAGES = (
         "filings",
         (),
         (FILINGS_SPEC,),
-        lambda c: run_filings_stage(c.data_dir, c.processed_at, c.bronze),
+        run_filings,
     ),
     SilverStage(
         "documents",
         ("filings",),
         (DOCUMENTS_SPEC,),
-        lambda c: run_documents_stage(c.data_dir, c.processed_at, c.bronze),
+        run_documents,
     ),
     SilverStage(
         "filing_entities",
         ("filings",),
         (FILING_ENTITIES_SPEC,),
-        lambda c: run_filing_entities_stage(c.data_dir, c.processed_at, c.bronze),
+        run_filing_entities,
     ),
     SilverStage(
         "narrative",
         ("documents",),
         (SECTIONS_SPEC, CONTENT_BLOCKS_SPEC),
-        lambda c: run_narrative_stage(c.data_dir, c.processed_at, c.bronze),
+        run_narrative,
     ),
     SilverStage(
         "document_tables",
         ("documents", "narrative"),
         (DOCUMENT_TABLES_SPEC, DOCUMENT_TABLE_CELLS_SPEC),
-        lambda c: run_document_tables_stage(c.data_dir, c.processed_at, c.bronze),
+        run_document_tables,
     ),
     SilverStage(
         "document_links",
         ("documents",),
         (DOCUMENT_LINKS_SPEC,),
-        lambda c: run_document_links_stage(c.data_dir, c.processed_at, c.bronze),
+        run_document_links,
     ),
     SilverStage(
         "exhibit_index",
         ("filings", "narrative", "document_tables", "document_links"),
         (EXHIBITS_SPEC,),
-        lambda c: run_exhibit_index_stage(c.data_dir, c.processed_at),
+        run_exhibit_index,
     ),
     SilverStage(
         "xbrl_core",
         ("filings", "documents"),
         (XBRL_INSTANCES_SPEC, XBRL_CONTEXTS_SPEC, XBRL_UNITS_SPEC),
-        lambda c: run_xbrl_core_stage(c.data_dir, c.processed_at, c.bronze),
+        run_xbrl_core,
     ),
     SilverStage(
         "xbrl_facts",
         # Facts are aligned with the stored narrative blocks and table cells.
         ("documents", "narrative", "document_tables", "xbrl_core"),
         (XBRL_CONCEPTS_SPEC, XBRL_FACTS_SPEC),
-        lambda c: run_xbrl_facts_stage(
-            c.data_dir, c.processed_at, c.taxonomy, c.bronze
-        ),
+        run_xbrl_facts,
     ),
     SilverStage(
         "xbrl_enrichment",
         ("documents", "xbrl_core", "xbrl_facts"),
         (XBRL_DIMENSIONS_SPEC, XBRL_FACT_FOOTNOTES_SPEC),
-        lambda c: run_xbrl_enrichment_stage(
-            c.data_dir, c.processed_at, c.taxonomy, c.bronze
-        ),
+        run_xbrl_enrichment,
     ),
     SilverStage(
         "xbrl_linkbases",
         ("documents", "xbrl_core", "xbrl_facts"),
         (XBRL_LABELS_SPEC, XBRL_NETWORKS_SPEC, XBRL_RELATIONSHIPS_SPEC),
-        lambda c: run_xbrl_linkbases_stage(
-            c.data_dir, c.processed_at, c.taxonomy, c.bronze
-        ),
+        run_xbrl_linkbases,
     ),
 )
 # The stages in run order; the read-only integrity audit of every table last.
