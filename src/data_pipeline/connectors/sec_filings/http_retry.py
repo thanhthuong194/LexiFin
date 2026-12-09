@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 
 import httpx
 
@@ -23,6 +24,16 @@ _TRANSIENT_ERRORS = (
     httpx.NetworkError,
     httpx.RemoteProtocolError,
 )
+
+
+def client_or_new(
+    client: httpx.Client | None,
+) -> AbstractContextManager[httpx.Client]:
+    """`client` as is (the caller closes it), else a new client closed on exit."""
+
+    if client is not None:
+        return nullcontext(client)
+    return httpx.Client(follow_redirects=True, timeout=30.0)
 
 
 def _delay(attempt: int, response: httpx.Response | None) -> float:

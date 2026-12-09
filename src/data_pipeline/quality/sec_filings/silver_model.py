@@ -138,14 +138,6 @@ SILVER_TABLES = (
     AuditedTable(XBRL_RELATIONSHIPS_SPEC, XbrlRelationshipRecord, (("relationship_id",), ("network_id", "relationship_ordinal"))),
 )  # fmt: skip
 AUDITED_TABLES = {table.identifier: table for table in SILVER_TABLES}
-# Narrative tables must be rebuilt in this order when the persisted table
-# semantics are outdated (one block per <table>, cells in their own table).
-TABLE_SEMANTICS_REBUILD = (
-    SECTIONS_TABLE,
-    CONTENT_BLOCKS_TABLE,
-    DOCUMENT_TABLES_TABLE,
-    DOCUMENT_TABLE_CELLS_TABLE,
-)
 
 
 @dataclass(frozen=True)

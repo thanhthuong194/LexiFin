@@ -223,10 +223,9 @@ def _jsonl_line(value: BaseModel) -> bytes:
 def append_jsonl_many(path: Path, values: Iterable[BaseModel]) -> None:
     """Append and fsync JSONL model records with one open and one fsync.
 
-    Writes the same bytes as `append_jsonl` per value. When the file does not
-    end with a newline (a write torn by a crash), a newline goes first, so the
-    fragment stays on its own line (`read_jsonl` skips it) and is never
-    rewritten.
+    When the file does not end with a newline (a write torn by a crash), a
+    newline goes first, so the fragment stays on its own line (`read_jsonl`
+    skips it) and is never rewritten.
     """
 
     payload = b"".join(_jsonl_line(value) for value in values)
@@ -241,12 +240,6 @@ def append_jsonl_many(path: Path, values: Iterable[BaseModel]) -> None:
         file_handle.write(payload)
         file_handle.flush()
         os.fsync(file_handle.fileno())
-
-
-def append_jsonl(path: Path, value: BaseModel) -> None:
-    """Append and fsync one JSONL model record (see `append_jsonl_many`)."""
-
-    append_jsonl_many(path, (value,))
 
 
 # Endings tried on a JSON fragment: close an open string (plain, after a
@@ -289,7 +282,7 @@ def iter_jsonl_lines(path: Path) -> Iterator[tuple[bytes, dict[str, Any]]]:
     """Each JSONL object with its raw line (bytes, newline kept), in file order.
 
     Blank lines are skipped. A line holding a JSON object cut short (a write
-    torn by a crash, kept on its own line by `append_jsonl`) is skipped with a
+    torn by a crash, kept on its own line by `append_jsonl_many`) is skipped with a
     warning; any other invalid line raises. A missing file raises.
     """
 

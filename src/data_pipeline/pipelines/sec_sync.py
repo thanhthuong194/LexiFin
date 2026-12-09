@@ -10,8 +10,6 @@ from typing import Literal
 
 from src.data_pipeline.connectors.sec_filings.sec_edgar import (
     FilingDownloader,
-    FormDownloadRequest,
-    download_form,
     filing_form_root,
     inspect_filing_directory,
     iter_accession_directories,
@@ -67,15 +65,17 @@ def _folder_state(path: Path, hashes: FileHashCache) -> dict[str, tuple[int, str
     return state
 
 
-def _downloaded_bytes(
+def _changed_files(
     before: dict[str, tuple[int, str]],
     after: dict[str, tuple[int, str]],
-) -> int:
-    return sum(
-        size
-        for path, (size, digest) in after.items()
-        if before.get(path) != (size, digest)
-    )
+) -> dict[str, int]:
+    """Size of every file a download added or changed, by relative path."""
+
+    return {
+        path: signature[0]
+        for path, signature in after.items()
+        if before.get(path) != signature
+    }
 
 
 def _append_entries(
@@ -330,34 +330,23 @@ def _download(
     """
 
     form_root = filing_form_root(context.source_root, scan.cik, scan.form)
-    request = FormDownloadRequest(
-        cik=scan.cik,
-        form=scan.form,
-        after=scan.sync_from,
-        before=context.request.as_of_date,
-    )
     before_state = _folder_state(form_root, context.hashes)
     started_ns = time_ns()
     try:
         with timed_operation("sec.download"):
-            reported_downloaded = download_form(
-                context.downloader,
-                request,
+            # The verified sec-edgar-downloader 5.1.x semantics.
+            reported_downloaded = context.downloader.get(
+                scan.form,
+                scan.cik,
+                after=scan.sync_from,
+                before=context.request.as_of_date,
+                include_amends=False,
+                download_details=True,
                 accession_numbers_to_skip=scan.complete_before,
             )
     finally:  # a failed download may still have written files
         context.hashes.forget_changed_since(started_ns)
     return reported_downloaded, before_state, _folder_state(form_root, context.hashes)
-
-
-def _changed_accessions(
-    before: dict[str, tuple[int, str]], after: dict[str, tuple[int, str]]
-) -> set[str]:
-    return {
-        relative_path.split("/", maxsplit=1)[0]
-        for relative_path, signature in after.items()
-        if before.get(relative_path) != signature
-    }
 
 
 def _sync_form(
@@ -371,8 +360,9 @@ def _sync_form(
     progress.effective_sync_from = min(progress.effective_sync_from, scan.sync_from)
 
     reported_downloaded, before, after = _download(scan, context)
-    scan = replace(scan, changed=_changed_accessions(before, after))
-    progress.downloaded_bytes += _downloaded_bytes(before, after)
+    changed = _changed_files(before, after)
+    scan = replace(scan, changed={path.split("/", maxsplit=1)[0] for path in changed})
+    progress.downloaded_bytes += sum(changed.values())
     progress.skipped += len(scan.eligible)
     progress.discovered += reported_downloaded + len(scan.eligible)
 

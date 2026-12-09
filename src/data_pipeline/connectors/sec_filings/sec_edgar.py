@@ -13,7 +13,10 @@ import httpx
 import polars as pl
 from sec_edgar_downloader import Downloader  # type: ignore[attr-defined]  # no __all__
 
-from src.data_pipeline.connectors.sec_filings.http_retry import get_with_retry
+from src.data_pipeline.connectors.sec_filings.http_retry import (
+    client_or_new,
+    get_with_retry,
+)
 from src.data_pipeline.contracts.ingestion import FormType, RawArtifact
 from src.data_pipeline.storage.bronze import FileHashCache, artifact_for_path
 
@@ -45,7 +48,6 @@ class FilingDownloader(Protocol):
 class DownloadedFiling:
     """A filing discovered in the downloader's on-disk output."""
 
-    accession_number: str
     filing_date: date | None
     artifacts: tuple[RawArtifact, ...]
 
@@ -70,19 +72,12 @@ def download_company_tickers(
     """Download the unmodified SEC company ticker mapping bytes, with retries."""
 
     headers = {"User-Agent": sec_user_agent(company_name, email)}
-    if client is not None:
+    with client_or_new(client) as active:
         response = get_with_retry(
-            client, SEC_COMPANY_TICKERS_URL, headers=headers, sleep=sleep
+            active, SEC_COMPANY_TICKERS_URL, headers=headers, sleep=sleep
         )
-        response.raise_for_status()
-        return response.content
-
-    with httpx.Client(follow_redirects=True, timeout=30.0) as owned_client:
-        response = get_with_retry(
-            owned_client, SEC_COMPANY_TICKERS_URL, headers=headers, sleep=sleep
-        )
-        response.raise_for_status()
-        return response.content
+    response.raise_for_status()
+    return response.content
 
 
 def parse_company_tickers(raw_json: bytes) -> pl.DataFrame:
@@ -128,35 +123,6 @@ def create_downloader(
     return Downloader(company_name, email, download_root)
 
 
-@dataclass(frozen=True)
-class FormDownloadRequest:
-    """One company's filings of one form within an inclusive filing-date range."""
-
-    cik: str
-    form: FormType
-    after: date
-    before: date
-
-
-def download_form(
-    downloader: FilingDownloader,
-    request: FormDownloadRequest,
-    *,
-    accession_numbers_to_skip: set[str],
-) -> int:
-    """Download one SEC form with the verified 5.1.x API semantics."""
-
-    return downloader.get(
-        request.form,
-        request.cik,
-        after=request.after,
-        before=request.before,
-        include_amends=False,
-        download_details=True,
-        accession_numbers_to_skip=accession_numbers_to_skip,
-    )
-
-
 def filing_form_root(download_root: Path, cik: str, form: FormType) -> Path:
     """Return the actual output folder used by sec-edgar-downloader 5.1.x."""
 
@@ -191,7 +157,6 @@ def inspect_filing_directory(
         if path.is_file() and path.stat().st_size > 0
     )
     return DownloadedFiling(
-        accession_number=directory.name,
         filing_date=_filing_date(full_submission),
         artifacts=tuple(artifacts),
     )

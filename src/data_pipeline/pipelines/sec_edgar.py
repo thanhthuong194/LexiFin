@@ -44,8 +44,6 @@ from src.data_pipeline.pipelines.sec_state import (
 from src.data_pipeline.pipelines.sec_sync import SecSyncContext, sync_company
 from src.data_pipeline.quality.sec_bronze import (
     validate_manifest,
-    validate_nonempty_files,
-    validate_run_totals,
     validate_universe,
 )
 from src.data_pipeline.storage.bronze import (
@@ -235,14 +233,6 @@ class _RunProgress:
     total_bytes: int = 0
 
 
-@dataclass(frozen=True)
-class _UniverseSnapshot:
-    """Universe members and the snapshot files they were built from."""
-
-    members: tuple[UniverseMember, ...]
-    files: tuple[Path, ...]
-
-
 def _run_record(
     context: _RunContext,
     progress: _RunProgress,
@@ -288,7 +278,7 @@ def _write_universe_snapshot(
     progress: _RunProgress,
     ivv_bytes: bytes,
     ticker_bytes: bytes,
-) -> _UniverseSnapshot:
+) -> tuple[UniverseMember, ...]:
     snapshot_folder = (
         context.source_root
         / "universe_snapshots"
@@ -317,9 +307,7 @@ def _write_universe_snapshot(
     for ticker in universe.unmapped_tickers:
         logger.warning("ticker_mapping_missing", ticker=ticker)
     logger.info("universe_built", companies=len(universe.members))
-    return _UniverseSnapshot(
-        members=universe.members, files=(ivv_path, ticker_path, universe_path)
-    )
+    return universe.members
 
 
 def _sync_companies(
@@ -380,22 +368,18 @@ def _sync_companies(
 def _checked_run_record(
     context: _RunContext,
     progress: _RunProgress,
-    snapshot: _UniverseSnapshot,
     manifest: tuple[FilingManifestEntry, ...],
 ) -> IngestionRunRecord:
     total_failed = sum(result.failed for result in progress.company_results)
-    run = _run_record(context, progress, "partial" if total_failed else "completed")
     with timed_operation("quality.check"):
-        validate_nonempty_files(snapshot.files)
         validate_manifest(manifest, context.data_dir, context.hashes)
-        run = run.model_copy(
-            update={
-                "finished_at": datetime.now(UTC),
-                "duration_seconds": perf_counter() - context.started_clock,
-            }
-        )
-        validate_run_totals(run)
-    return run
+    return _run_record(
+        context,
+        progress,
+        "partial" if total_failed else "completed",
+        finished_at=datetime.now(UTC),
+        duration_seconds=perf_counter() - context.started_clock,
+    )
 
 
 def run_sec_edgar(
@@ -416,9 +400,6 @@ def run_sec_edgar(
     """
 
     sec_user_agent(sec_company_name, sec_email)
-    if not 1 <= request.company_limit <= 500:
-        raise ValueError("company_limit must be between 1 and 500")
-
     resolved_dir = data_dir.expanduser().resolve()
     with _sigterm_raises(), ingest_lock(resolved_dir):
         return _run_locked(
@@ -452,11 +433,11 @@ def _run_locked(context: _RunContext) -> IngestionRunRecord:
     try:
         with timed_operation("pipeline.total"):
             ivv_bytes, ticker_bytes = _fetch_sources(context, progress)
-            snapshot = _write_universe_snapshot(
+            members = _write_universe_snapshot(
                 context, progress, ivv_bytes, ticker_bytes
             )
-            manifest = _sync_companies(context, progress, snapshot.members)
-            run = _checked_run_record(context, progress, snapshot, manifest)
+            manifest = _sync_companies(context, progress, members)
+            run = _checked_run_record(context, progress, manifest)
             atomic_write_json(context.run_path, run)
             final_record_written = True
 

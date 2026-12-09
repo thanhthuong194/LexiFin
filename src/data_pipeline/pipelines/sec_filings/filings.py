@@ -13,13 +13,13 @@ from pyiceberg.table import Table
 from src.data_pipeline.connectors.sec_filings.bronze import (
     BronzeFiling,
     discover_filings,
-    load_filing_manifest,
 )
 from src.data_pipeline.contracts.ingestion import FilingManifestEntry
 from src.data_pipeline.contracts.sec_filings.filings import (
     FILINGS_ARROW_SCHEMA,
     FilingRecord,
 )
+from src.data_pipeline.pipelines.sec_state import load_manifest
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     append_rows,
@@ -123,7 +123,7 @@ def _parse_batch(
 ) -> list[FilingRecord]:
     """Build a record for every filing; count failures and skipped folders."""
 
-    entries = load_filing_manifest(bronze)
+    entries = load_manifest(bronze.root / "_metadata" / "filing_manifest.jsonl")
     manifest = index_manifest(entries)
     failed_downloads = _failed_downloads(entries)
     copies: defaultdict[str, list[tuple[BronzeFiling, FilingRecord]]] = defaultdict(

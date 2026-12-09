@@ -40,6 +40,9 @@ from src.data_pipeline.quality.sec_filings.narrative import (
     narrative_problem,
     sections_problem,
 )
+from src.data_pipeline.quality.sec_filings.silver_audit_bronze import (
+    verified_submission,
+)
 from src.data_pipeline.quality.sec_filings.silver_audit_report import (
     CheckRun,
     FilingSample,
@@ -53,8 +56,6 @@ from src.data_pipeline.quality.sec_filings.xbrl_core import instance_problem
 from src.data_pipeline.quality.sec_filings.xbrl_linkbases import network_problem
 from src.data_pipeline.storage.bronze import (
     SecBronze,
-    sha256_bytes,
-    sha256_file,
 )
 from src.data_pipeline.storage.sec_filings.content_blocks import CONTENT_BLOCKS_TABLE
 from src.data_pipeline.storage.sec_filings.document_table_cells import (
@@ -283,14 +284,7 @@ def _check_submission(
     ) as run:
         run.rows_checked = 1
         try:
-            raw = bronze.path(filing.full_submission_path).read_bytes()
-            if sha256_bytes(raw) != filing.full_submission_sha256:
-                raise ValueError("full submission SHA-256 differs")
-            if filing.primary_document_path is not None and (
-                sha256_file(bronze.path(filing.primary_document_path))
-                != filing.primary_document_sha256
-            ):
-                raise ValueError("primary document SHA-256 differs")
+            raw = verified_submission(filing, bronze)
         except (OSError, ValueError) as error:
             run.found(filing.filing_id, f"{filing.full_submission_path}: {error}")
             return None

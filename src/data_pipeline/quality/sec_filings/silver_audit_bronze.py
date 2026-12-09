@@ -33,6 +33,21 @@ def _paths_problem(filing: FilingRecord, bronze: SecBronze) -> str | None:
     return None
 
 
+def verified_submission(filing: FilingRecord, bronze: SecBronze) -> bytes:
+    """The full submission's bytes, once it and the primary document match
+    their stored SHA-256 (ValueError otherwise)."""
+
+    raw = bronze.path(filing.full_submission_path).read_bytes()
+    if sha256_bytes(raw) != filing.full_submission_sha256:
+        raise ValueError("full submission SHA-256 differs")
+    if filing.primary_document_path is not None and (
+        sha256_file(bronze.path(filing.primary_document_path))
+        != filing.primary_document_sha256
+    ):
+        raise ValueError("primary document SHA-256 differs")
+    return raw
+
+
 def _hashes_problem(
     filing: FilingRecord,
     documents: Sequence[DocumentRecord],
@@ -45,16 +60,9 @@ def _hashes_problem(
     """
 
     try:
-        path = bronze.path(filing.full_submission_path)
-        raw = path.read_bytes()
-        if sha256_bytes(raw) != filing.full_submission_sha256:
-            return "full submission SHA-256 differs"
-        if filing.primary_document_path is not None and (
-            sha256_file(bronze.path(filing.primary_document_path))
-            != filing.primary_document_sha256
-        ):
-            return "primary document SHA-256 differs"
+        raw = verified_submission(filing, bronze)
         check_document_offsets(documents, raw)
+        path = bronze.path(filing.full_submission_path)
         check_entity_offsets(entities, read_raw_sec_header(path))
     except (OSError, ValueError) as error:
         return str(error)

@@ -4,8 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import get_args
 
-from src.data_pipeline.contracts.ingestion import FilingManifestEntry, FormType
-from src.data_pipeline.pipelines.sec_state import load_manifest
+from src.data_pipeline.contracts.ingestion import FormType
 from src.data_pipeline.storage.bronze import SecBronze
 
 SUPPORTED_FORMS: frozenset[str] = frozenset(get_args(FormType))
@@ -72,9 +71,3 @@ def discover_filings(bronze: SecBronze) -> tuple[BronzeFiling, ...]:
         if form_dir.name in SUPPORTED_FORMS
         for accession_dir in _visible_directories(form_dir)
     )
-
-
-def load_filing_manifest(bronze: SecBronze) -> tuple[FilingManifestEntry, ...]:
-    """Load the append-only SEC Bronze filing manifest; empty when absent."""
-
-    return load_manifest(bronze.root / "_metadata" / "filing_manifest.jsonl")

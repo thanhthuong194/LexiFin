@@ -12,7 +12,10 @@ from datetime import date, datetime
 import httpx
 import polars as pl
 
-from src.data_pipeline.connectors.sec_filings.http_retry import get_with_retry
+from src.data_pipeline.connectors.sec_filings.http_retry import (
+    client_or_new,
+    get_with_retry,
+)
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -85,10 +88,8 @@ def download_ivv_holdings(
 ) -> bytes:
     """Download the unmodified IVV holdings CSV bytes, retrying transient errors."""
 
-    if client is None:
-        with httpx.Client(follow_redirects=True, timeout=30.0) as owned_client:
-            return _get_holdings(owned_client, sleep)
-    return _get_holdings(client, sleep)
+    with client_or_new(client) as active:
+        return _get_holdings(active, sleep)
 
 
 def _parse_holdings_date(rows: list[list[str]]) -> date:

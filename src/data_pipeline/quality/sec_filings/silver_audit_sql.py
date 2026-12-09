@@ -25,7 +25,6 @@ from src.data_pipeline.quality.sec_filings.silver_model import (
     AUDITED_TABLES,
     RELATIONS,
     SILVER_TABLES,
-    TABLE_SEMANTICS_REBUILD,
     Relation,
 )
 from src.data_pipeline.quality.sec_filings.xbrl_linkbases import (
@@ -211,7 +210,7 @@ SQL_RULES = (
     _narrative_documents_only(CONTENT_BLOCKS_TABLE),
     SqlRule("block_in_section_range", CONTENT_BLOCKS_TABLE, "a block lies inside its section's block range", "SELECT b.block_id FROM content_blocks b JOIN sections s ON s.section_id = b.section_id WHERE b.block_ordinal < s.start_block_ordinal OR b.block_ordinal >= s.end_block_ordinal"),
     SqlRule("block_in_deepest_section", CONTENT_BLOCKS_TABLE, "no deeper section of the document contains the block", "SELECT b.block_id FROM content_blocks b JOIN sections s ON s.section_id = b.section_id WHERE EXISTS (SELECT 1 FROM sections d WHERE d.document_id = b.document_id AND d.level > s.level AND d.start_block_ordinal <= b.block_ordinal AND b.block_ordinal < d.end_block_ordinal)"),
-    SqlRule("no_table_cell_blocks", CONTENT_BLOCKS_TABLE, f"no block uses the retired table_cell layout (rebuild under control, in order: {', '.join(TABLE_SEMANTICS_REBUILD)})", "SELECT block_id FROM content_blocks WHERE block_type = 'table_cell'"),
+    SqlRule("no_table_cell_blocks", CONTENT_BLOCKS_TABLE, "no block uses the retired table_cell layout (rebuild under control, in order: sec_filings.sections, sec_filings.content_blocks, sec_filings.document_tables, sec_filings.document_table_cells)", "SELECT block_id FROM content_blocks WHERE block_type = 'table_cell'"),
     SqlRule("table_block_source", CONTENT_BLOCKS_TABLE, "a table block has source_tag 'table' and an XPath ending at a <table>", "SELECT block_id FROM content_blocks WHERE block_type = 'table' AND (source_tag != 'table' OR rtrim(source_xpath, '0123456789[]') NOT LIKE '%/table')"),
     SqlRule("table_block_has_table", CONTENT_BLOCKS_TABLE, "every table block has its document_tables row", "SELECT b.block_id FROM content_blocks b WHERE b.block_type = 'table' AND NOT EXISTS (SELECT 1 FROM document_tables t WHERE t.block_id = b.block_id)"),
     _narrative_documents_only(DOCUMENT_TABLES_TABLE),

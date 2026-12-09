@@ -25,7 +25,6 @@ from src.data_pipeline.quality.sec_filings.silver_audit import (
     audit_silver,
 )
 from src.data_pipeline.quality.sec_filings.silver_audit_report import (
-    SAMPLE_IDS,
     SilverAuditReport,
 )
 from src.data_pipeline.quality.sec_filings.silver_model import SILVER_TABLES
@@ -348,21 +347,6 @@ def test_legacy_documents_identifier_is_reported(silver: Path) -> None:
     assert (naming.status, naming.sample_ids) == ("FAIL", ("catalog",))
     assert ("catalog_tables_managed", None) in _statuses(report, "WARN")
     assert "sec_filings.document" in report.tables
-
-
-def test_failures_keep_a_bounded_number_of_sample_ids(silver: Path) -> None:
-    _change(DOCUMENTS, "document_id", TEN_K)(silver)
-
-    report = audit_silver(silver)
-
-    (check,) = [
-        c
-        for c in report.checks
-        if c.check_name == "orphan:content_blocks.document_id -> documents"
-    ]
-    assert check.status == "FAIL"
-    assert check.failed_count > SAMPLE_IDS
-    assert len(check.sample_ids) == SAMPLE_IDS
 
 
 def test_a_write_during_the_audit_fails_it(

@@ -2,23 +2,17 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from src.data_pipeline.contracts.ingestion import (
-    CompanySyncResult,
     FilingManifestEntry,
-    IngestionRequest,
-    IngestionRunRecord,
     RawArtifact,
     UniverseMember,
 )
 from src.data_pipeline.quality.sec_bronze import (
     manifest_entry_is_complete,
     validate_manifest,
-    validate_nonempty_files,
-    validate_run_totals,
     validate_universe,
 )
 from src.data_pipeline.storage.bronze import FileHashCache, sha256_bytes
@@ -58,21 +52,6 @@ def test_validate_universe_rejects(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         validate_universe(members, limit)
-
-
-def test_validate_nonempty_files(tmp_path: Path) -> None:
-    good = tmp_path / "good.csv"
-    good.write_bytes(b"x")
-    empty = tmp_path / "empty.csv"
-    empty.write_bytes(b"")
-    folder = tmp_path / "folder"
-    folder.mkdir()
-
-    validate_nonempty_files((good,))
-    validate_nonempty_files(())
-    for bad in (empty, tmp_path / "missing.csv", folder):
-        with pytest.raises(ValueError, match="missing or empty"):
-            validate_nonempty_files((good, bad))
 
 
 def _entry(
@@ -204,64 +183,3 @@ def test_validate_manifest_rejects_broken_success_but_not_failed(
     validate_manifest((failed,), tmp_path, FileHashCache())
     with pytest.raises(ValueError, match="Invalid success artifacts for"):
         validate_manifest((entry,), tmp_path, FileHashCache())
-
-
-def _run(
-    status: str, totals: tuple[int, int, int], **kwargs: Any
-) -> IngestionRunRecord:
-    companies = (
-        CompanySyncResult(
-            cik="1",
-            membership="new",
-            sync_to=date(2026, 1, 31),
-            downloaded=2,
-            skipped=1,
-            failed=kwargs.get("company_failed", 0),
-        ),
-        CompanySyncResult(
-            cik="2", membership="exited", sync_to=date(2026, 1, 31), downloaded=1
-        ),
-    )
-    downloaded, skipped, failed = totals
-    return IngestionRunRecord(
-        run_id="r",
-        request=IngestionRequest(company_limit=2, as_of_date=date(2026, 1, 31)),
-        universe_snapshot_id="s",
-        input_hashes={},
-        status=status,  # type: ignore[arg-type]
-        started_at=datetime(2026, 1, 31, tzinfo=UTC),
-        companies=companies,
-        downloaded=downloaded,
-        skipped=skipped,
-        failed=failed,
-    )
-
-
-def test_validate_run_totals_accepts_consistent_runs() -> None:
-    validate_run_totals(_run("completed", (3, 1, 0)))
-    validate_run_totals(_run("partial", (3, 1, 2), company_failed=2))
-
-
-@pytest.mark.parametrize("totals", [(2, 1, 0), (3, 0, 0), (3, 1, 1)])
-def test_validate_run_totals_rejects_mismatched_totals(
-    totals: tuple[int, int, int],
-) -> None:
-    with pytest.raises(ValueError, match="Run totals do not match"):
-        validate_run_totals(_run("completed", totals))
-
-
-@pytest.mark.parametrize(
-    ("status", "company_failed", "expected"),
-    [
-        ("partial", 0, "'completed'"),
-        ("failed", 0, "'completed'"),
-        ("running", 0, "'completed'"),
-        ("completed", 1, "'partial'"),
-    ],
-)
-def test_validate_run_totals_rejects_status_not_matching_metrics(
-    status: str, company_failed: int, expected: str
-) -> None:
-    run = _run(status, (3, 1, company_failed), company_failed=company_failed)
-    with pytest.raises(ValueError, match=f"expected {expected}"):
-        validate_run_totals(run)

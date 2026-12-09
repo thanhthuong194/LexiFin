@@ -123,7 +123,6 @@ def test_inspect_filing_directory_without_date_and_skips_empty_primary(
 
     filing = inspect_filing_directory(folder, tmp_path, FileHashCache())
 
-    assert filing.accession_number == "acc-1"
     assert filing.filing_date is None
     assert [artifact.role for artifact in filing.artifacts] == ["full_submission"]
     assert filing.artifacts[0].relative_path == "acc-1/full-submission.txt"

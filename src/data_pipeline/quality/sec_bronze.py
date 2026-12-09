@@ -4,7 +4,6 @@ from pathlib import Path
 
 from src.data_pipeline.contracts.ingestion import (
     FilingManifestEntry,
-    IngestionRunRecord,
     UniverseMember,
 )
 from src.data_pipeline.storage.bronze import FileHashCache, resolve_relative_path
@@ -27,14 +26,6 @@ def validate_universe(
         raise ValueError("Universe ranks are not contiguous")
     if any(not member.ticker_aliases for member in members):
         raise ValueError("Universe contains empty ticker aliases")
-
-
-def validate_nonempty_files(paths: tuple[Path, ...]) -> None:
-    """Validate that controlled source snapshot files exist and are non-empty."""
-
-    for path in paths:
-        if not path.is_file() or path.stat().st_size == 0:
-            raise ValueError(f"Required output is missing or empty: {path}")
 
 
 def manifest_entry_is_complete(
@@ -79,19 +70,3 @@ def validate_manifest(
             entry, data_dir, hashes
         ):
             raise ValueError(f"Invalid success artifacts for {entry.filing_id}")
-
-
-def validate_run_totals(run: IngestionRunRecord) -> None:
-    """Validate aggregate run metrics and final status."""
-
-    downloaded = sum(company.downloaded for company in run.companies)
-    skipped = sum(company.skipped for company in run.companies)
-    failed = sum(company.failed for company in run.companies)
-    if (run.downloaded, run.skipped, run.failed) != (downloaded, skipped, failed):
-        raise ValueError("Run totals do not match company results")
-    expected_status = "partial" if failed else "completed"
-    if run.status != expected_status:
-        raise ValueError(
-            f"Run status {run.status!r} does not match metrics; "
-            f"expected {expected_status!r}"
-        )

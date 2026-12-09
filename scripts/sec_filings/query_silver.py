@@ -13,7 +13,10 @@ import duckdb
 from pyiceberg.catalog import Catalog
 
 from src.data_pipeline.quality.sec_filings.silver_model import SILVER_TABLES
-from src.data_pipeline.storage.iceberg import open_silver_catalog_read_only
+from src.data_pipeline.storage.iceberg import (
+    open_silver_catalog_read_only,
+    parquet_files,
+)
 
 FETCH_ROWS = 10_000
 
@@ -82,10 +85,7 @@ def _register_tables(con: duckdb.DuckDBPyConnection, catalog: Catalog) -> None:
             continue
         table = catalog.load_table(silver_table.identifier)
         name = silver_table.identifier.split(".", maxsplit=1)[1]
-        tasks = list(table.scan().plan_files())
-        if any(task.delete_files for task in tasks):
-            raise ValueError(f"{silver_table.identifier} has delete files")
-        files = [task.file.file_path for task in tasks]
+        files = parquet_files(table)
         relation = (
             con.read_parquet(files)
             if files

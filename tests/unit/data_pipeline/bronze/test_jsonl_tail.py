@@ -11,7 +11,6 @@ from src.data_pipeline.contracts.ingestion import FilingManifestEntry
 from src.data_pipeline.pipelines.sec_state import load_manifest
 from src.data_pipeline.storage import bronze
 from src.data_pipeline.storage.bronze import (
-    append_jsonl,
     append_jsonl_many,
     read_jsonl,
 )
@@ -57,15 +56,12 @@ def _line(entry: FilingManifestEntry) -> bytes:
 ENTRIES = [_entry("a-1"), _entry("a-2", error="bröken ✓"), _entry("a-3")]
 
 
-def test_append_many_writes_same_bytes_as_repeated_append(tmp_path: Path) -> None:
-    one, many = tmp_path / "one.jsonl", tmp_path / "sub" / "many.jsonl"
-    for entry in ENTRIES:
-        append_jsonl(one, entry)
+def test_append_many_writes_one_line_per_entry(tmp_path: Path) -> None:
+    many = tmp_path / "sub" / "many.jsonl"
     append_jsonl_many(many, ENTRIES[:1])
     append_jsonl_many(many, ENTRIES[1:])
 
-    assert one.read_bytes() == many.read_bytes()
-    assert one.read_bytes() == b"".join(_line(entry) for entry in ENTRIES)
+    assert many.read_bytes() == b"".join(_line(entry) for entry in ENTRIES)
 
 
 def test_append_many_of_nothing_creates_no_file(tmp_path: Path) -> None:
@@ -95,9 +91,9 @@ def test_append_many_fsyncs_once(
         b"{",
     ],
 )
-@pytest.mark.parametrize("append", [append_jsonl_many, "single"])
+@pytest.mark.parametrize("one_by_one", [False, True])
 def test_torn_tail_is_skipped_and_append_starts_a_new_line(
-    tmp_path: Path, log: _Recorder, torn: bytes, append: Any
+    tmp_path: Path, log: _Recorder, torn: bytes, *, one_by_one: bool
 ) -> None:
     path = tmp_path / "manifest.jsonl"
     path.write_bytes(_line(ENTRIES[0]) + torn)
@@ -107,11 +103,11 @@ def test_torn_tail_is_skipped_and_append_starts_a_new_line(
     assert log.events[0][1]["line_number"] == 2
     assert log.events[0][1]["terminated"] is False
 
-    if append == "single":
+    if one_by_one:
         for entry in ENTRIES[1:]:
-            append_jsonl(path, entry)
+            append_jsonl_many(path, (entry,))
     else:
-        append(path, ENTRIES[1:])
+        append_jsonl_many(path, ENTRIES[1:])
 
     # The fragment is kept (never rewritten) on its own line.
     assert path.read_bytes() == (
@@ -126,7 +122,7 @@ def test_unterminated_complete_last_line_is_kept(tmp_path: Path) -> None:
     path = tmp_path / "m.jsonl"
     path.write_bytes(_line(ENTRIES[0]).rstrip(b"\n"))
     assert len(read_jsonl(path)) == 1
-    append_jsonl(path, ENTRIES[1])
+    append_jsonl_many(path, ENTRIES[1:2])
     assert path.read_bytes() == _line(ENTRIES[0]) + _line(ENTRIES[1])
 
 

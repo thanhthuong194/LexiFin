@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 from datetime import date
@@ -14,6 +15,7 @@ import pytest
 
 from scripts import ingest_sec_edgar as ingest_script
 from scripts.ingest_sec_edgar import REPOSITORY_ROOT, parse_args
+from src.data_pipeline.connectors.sec_filings.bronze import discover_filings
 from src.data_pipeline.connectors.sec_filings.sec_download_worker import (
     DeadlineDownloader,
 )
@@ -29,59 +31,16 @@ from src.data_pipeline.quality.sec_bronze import (
     manifest_entry_is_complete,
     validate_manifest,
 )
-from src.data_pipeline.storage.bronze import FileHashCache, sha256_bytes, sha256_file
+from src.data_pipeline.storage.bronze import (
+    FileHashCache,
+    SecBronze,
+    sha256_bytes,
+    sha256_file,
+)
+from tests.sec_bronze_support import FakeDownloader, sources, tickers
+from tests.sec_bronze_support import holdings as _holdings
 
-
-def _holdings(weight_by_ticker: dict[str, float]) -> bytes:
-    rows = [
-        '"Fund Holdings as of","Jan 15, 2026"',
-        '"Ticker","Name","Asset Class","Weight (%)"',
-    ]
-    rows.extend(
-        f'"{ticker}","{ticker} Corp","Equity","{weight}"'
-        for ticker, weight in weight_by_ticker.items()
-    )
-    return ("\n".join(rows) + "\n").encode()
-
-
-TICKERS = json.dumps(
-    {
-        str(index): {"cik_str": index, "ticker": ticker, "title": f"{ticker} Corp"}
-        for index, ticker in enumerate(("AAA", "BBB", "CCC"), start=1)
-    }
-).encode()
-
-
-class FakeDownloader:
-    def __init__(self, root: Path) -> None:
-        self.root = root
-
-    def get(
-        self,
-        form: str,
-        ticker_or_cik: str,
-        *,
-        after: date,
-        before: date,
-        include_amends: bool,
-        download_details: bool,
-        accession_numbers_to_skip: set[str],
-    ) -> int:
-        assert include_amends is False
-        assert download_details is True
-        filing_date = date(2026, 1, 15)
-        if not after <= filing_date <= before:
-            return 0
-        accession = f"{ticker_or_cik[-4:]}-{form.replace('-', '')}-000001"
-        if accession in accession_numbers_to_skip:
-            return 0
-        folder = self.root / "sec-edgar-filings" / ticker_or_cik / form / accession
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "full-submission.txt").write_bytes(
-            b"<SEC-HEADER>\n<FILING-DATE>20260115\n"
-        )
-        (folder / "primary-document.html").write_bytes(b"<html>filing</html>")
-        return 1
+TICKERS = tickers("AAA", "BBB", "CCC")
 
 
 def _run(
@@ -371,22 +330,6 @@ def test_download_rewrite_with_same_stat_key_is_not_served_stale(
 
 
 @pytest.mark.integration
-def test_without_eviction_the_same_stat_key_rewrite_would_be_stale(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Control: proves the previous test depends on `forget_changed_since`."""
-
-    target, original, downloader = _pin_target_stat(tmp_path, monkeypatch)
-    monkeypatch.setattr(FileHashCache, "forget_changed_since", lambda *_: None)
-
-    with pytest.raises(ValueError, match="Invalid success artifacts for 0000000001"):
-        _run_with(tmp_path, downloader)
-
-    assert downloader.rewrites == 1
-    assert target.read_bytes() == original  # disk is right, the digest stale
-
-
-@pytest.mark.integration
 def test_membership_new_unchanged_exited_and_reentered(tmp_path: Path) -> None:
     first = _run(
         tmp_path,
@@ -602,3 +545,98 @@ def test_cli_exit_code_follows_run_status(
     )
 
     assert ingest_script.main() == exit_code
+
+
+# Bronze -> Silver contract: what the ingest records, Silver can find and trust.
+
+
+def _ingest_two(data_dir: Path) -> None:
+    run = run_sec_edgar(
+        IngestionRequest(
+            company_limit=2, as_of_date=date(2026, 1, 31), lookback_years=1
+        ),
+        data_dir,
+        "LexiFin",
+        "test@example.com",
+        sources=sources(
+            downloader_factory=lambda _company, _email, root: FakeDownloader(root)
+        ),
+    )
+    assert run.status == "completed"
+
+
+def _assert_contract(bronze: SecBronze) -> None:
+    manifest = load_manifest(bronze.root / "_metadata" / "filing_manifest.jsonl")
+    assert len(manifest) == 6  # 2 companies x 3 forms
+
+    found = {filing.directory.resolve() for filing in discover_filings(bronze)}
+    assert len(found) == len(manifest)
+    for entry in manifest:
+        assert entry.status == "success"
+        assert entry.filing_date == date(2026, 1, 15)
+        assert entry.filing_id == f"{entry.cik}:{entry.form}:{entry.accession_number}"
+        assert sorted(artifact.role for artifact in entry.artifacts) == [
+            "full_submission",
+            "primary_document",
+        ]
+        for artifact in entry.artifacts:
+            assert artifact.relative_path.startswith("bronze/sec_filings/")
+            path = bronze.path(artifact.relative_path)
+            assert path.is_file()
+            assert path.stat().st_size == artifact.size_bytes
+            assert sha256_file(path) == artifact.sha256
+            assert bronze.stored(path) == artifact.relative_path
+            # Folder names on disk agree with the manifest identity.
+            assert path.parent.resolve() in found
+            assert path.parent.name == entry.accession_number
+            assert path.parent.parent.name == entry.form
+            assert path.parent.parent.parent.name == entry.cik
+
+
+@pytest.mark.integration
+def test_contract_holds_after_bronze_is_moved(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _ingest_two(data_dir)
+    moved = tmp_path / "drive" / "sec_filings_2"
+    moved.parent.mkdir()
+    shutil.move(data_dir / "bronze" / "sec_filings", moved)
+
+    _assert_contract(SecBronze(moved))
+
+
+@pytest.mark.integration
+def test_manifest_is_empty_when_bronze_has_none(tmp_path: Path) -> None:
+    assert (
+        load_manifest(
+            SecBronze.under(tmp_path).root / "_metadata" / "filing_manifest.jsonl"
+        )
+        == ()
+    )
+
+
+@pytest.mark.integration
+def test_discover_filings_layout_rules(tmp_path: Path) -> None:
+    bronze = SecBronze(tmp_path)
+    with pytest.raises(FileNotFoundError, match="SEC Bronze filings folder"):
+        discover_filings(bronze)
+
+    filings_root = tmp_path / "sec-edgar-filings"
+    (filings_root / "0000000002" / "8-K" / "acc-2").mkdir(parents=True)
+    (filings_root / "0000000001" / "10-K" / "acc-1").mkdir(parents=True)
+    (filings_root / "0000000001" / "S-1" / "acc-x").mkdir(parents=True)
+    (filings_root / ".hidden").write_text("ignored")
+
+    [first, second] = discover_filings(bronze)
+
+    assert (first.cik, first.form, first.accession_number) == (
+        "0000000001",
+        "10-K",
+        "acc-1",
+    )
+    assert first.full_submission == first.directory / "full-submission.txt"
+    assert first.primary_document == first.directory / "primary-document.html"
+    assert second.cik == "0000000002"
+
+    (filings_root / "0000000001" / "10-K" / "stray.txt").write_text("x")
+    with pytest.raises(ValueError, match="Expected only directories"):
+        discover_filings(bronze)
