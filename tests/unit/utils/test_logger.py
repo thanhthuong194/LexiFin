@@ -107,3 +107,13 @@ def test_logs_follow_a_stdout_replaced_after_configuration(
     monkeypatch.setattr(sys, "stdout", replaced)
     get_logger("test").info("after_redirect")
     assert "after_redirect" in replaced.getvalue()
+
+
+def test_quiet_http_raises_client_loggers_to_warning(monkeypatch):
+    import logging
+
+    for name in ("httpx", "openai"):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    configure_logging(quiet_http=True)
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("openai").level == logging.WARNING

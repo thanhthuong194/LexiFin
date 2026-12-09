@@ -17,6 +17,7 @@ from pyiceberg.catalog import Catalog
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.expressions import AlwaysTrue, BooleanExpression, In
+from pyiceberg.expressions.parser import parse
 from pyiceberg.io.pyarrow import pyarrow_to_schema
 from pyiceberg.manifest import ManifestEntryStatus
 from pyiceberg.partitioning import PartitionField, PartitionSpec
@@ -365,6 +366,23 @@ def parquet_files(table: Table) -> list[str]:
     if any(task.delete_files for task in tasks):
         raise ValueError(f"{table.name()} has delete files")
     return [task.file.file_path.removeprefix("file://") for task in tasks]
+
+
+def year_filter(year: int) -> BooleanExpression:
+    """Data files of one `year(filing_date)` partition."""
+
+    return parse(f"filing_date >= '{year}-01-01' and filing_date < '{year + 1}-01-01'")
+
+
+def table_years(*tables: Table) -> list[int]:
+    """Filing years present in any of the tables (partitioned by
+    year(filing_date)), so vectors of a year the chunks no longer have are still seen."""
+
+    years: set[int] = set()
+    for table in tables:
+        for batch in scan_batches(table, ("filing_date",), batch_size=100_000):
+            years.update(day.year for day in batch["filing_date"].to_pylist())
+    return sorted(years)
 
 
 def scan_batches(

@@ -159,11 +159,7 @@ def main() -> int:
             sample=args.sample,
         ),
     )
-    for check in report.checks:
-        print(f"{check.status:4} {check.name}: {check.detail}")
-        for sample in check.samples:
-            print(f"       {sample}")
-    print(f"audit: {report.status}")
+    print(report.text())
     if args.check_only:
         return 1 if report.status == "FAIL" else 0
     # Only a fully audited collection goes live: an ANN check skipped

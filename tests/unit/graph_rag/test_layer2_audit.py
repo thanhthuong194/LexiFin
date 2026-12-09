@@ -6,6 +6,7 @@ from src.data_pipeline.quality.graph_rag.layer2_audit import (
     audit_layer2,
     coverage_markdown,
 )
+from src.data_pipeline.quality.native_rag.audit import AuditReport
 from src.data_pipeline.transforms.graph_rag.schema import load_schema
 
 TEXT = "Our largest customer, Walmart Inc., accounted for 12% of revenue."
@@ -88,3 +89,16 @@ def test_coverage_report() -> None:
     assert "| CUSTOMER_OF | business | 1 |" in report
     assert "OTHER share of relation + OTHER verdicts: 50.0% (1/2)" in report
     assert "| quote | 1 |" in report
+
+
+def test_report_text_lists_checks_samples_and_status() -> None:
+    report = AuditReport()
+    report.add("keys", [], "0 duplicates")
+    report.add("orphans", ["a", "b"], "2 orphans", warn=True)
+    assert report.text().splitlines() == [
+        "PASS keys: 0 duplicates",
+        "WARN orphans: 2 orphans",
+        "       a",
+        "       b",
+        "audit: WARN",
+    ]

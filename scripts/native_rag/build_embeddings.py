@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -78,11 +77,7 @@ def main() -> int:
     """Exit 0 when the run completed and the audit has no FAIL, else 1."""
 
     args = parse_args()
-    configure_logging()
-    # The OpenAI client logs one INFO line per HTTP request: it would bury the
-    # run's own logs.
-    for name in ("openai", "httpx", "httpx2"):
-        logging.getLogger(name).setLevel(logging.WARNING)
+    configure_logging(quiet_http=True)
     embedder = get_embedder(args.profile)
     if not args.check_only:
         summary = run_native_rag_embeddings(
@@ -100,11 +95,7 @@ def main() -> int:
     report = audit_embeddings(
         args.gold_dir, embedder.model, embedder=embedder, sample=args.reembed_sample
     )
-    for check in report.checks:
-        print(f"{check.status:4} {check.name}: {check.detail}")
-        for sample in check.samples:
-            print(f"       {sample}")
-    print(f"audit: {report.status}")
+    print(report.text())
     return 1 if report.status == "FAIL" else 0
 
 

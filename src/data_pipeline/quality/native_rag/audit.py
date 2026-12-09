@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from pyiceberg.catalog import Catalog
-from pyiceberg.expressions import And, BooleanExpression, GreaterThanOrEqual, LessThan
+from pyiceberg.expressions import BooleanExpression
 from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.native_rag.chunks import ChunkRecord, chunk_sha256
@@ -31,6 +31,7 @@ from src.data_pipeline.storage.iceberg import (
     open_gold_catalog_read_only,
     open_silver_catalog_read_only,
     scan_batches,
+    year_filter,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_SPEC, CHUNKS_TABLE
 from src.data_pipeline.storage.sec_filings.content_blocks import CONTENT_BLOCKS_TABLE
@@ -79,21 +80,21 @@ class AuditReport:
 
         self.checks.append(Check(name, "SKIP", detail, (reason,)))
 
+    def text(self) -> str:
+        """One line per check, its sample IDs indented, then the status."""
+
+        lines: list[str] = []
+        for check in self.checks:
+            lines.append(f"{check.status:4} {check.name}: {check.detail}")
+            lines += [f"       {sample}" for sample in check.samples]
+        return "\n".join([*lines, f"audit: {self.status}"])
+
 
 def _rows(
     table: Table, columns: Sequence[str] | None, files: BooleanExpression
 ) -> Iterator[dict[str, Any]]:
     for batch in scan_batches(table, columns, files=files):
         yield from batch.to_pylist()
-
-
-def _year_filter(year: int) -> BooleanExpression:
-    """Data files of one `year(filing_date)` partition."""
-
-    return And(
-        GreaterThanOrEqual("filing_date", f"{year}-01-01"),  # type: ignore[call-arg, arg-type]
-        LessThan("filing_date", f"{year + 1}-01-01"),  # type: ignore[call-arg, arg-type]
-    )
 
 
 @dataclass
@@ -153,7 +154,7 @@ def _scan_year_chunks(
     table: Table, year: int, max_tokens: int, sample: set[str], found: _Findings
 ) -> _YearChunks:
     chunks = _YearChunks()
-    for row in _rows(table, None, _year_filter(year)):
+    for row in _rows(table, None, year_filter(year)):
         document_id = row["document_id"]
         chunks.ids[row["chunk_id"]] += 1
         chunks.ordinals[document_id].append(
@@ -185,7 +186,7 @@ def _audit_year(
 ) -> None:
     """Keys, ordinals, FKs and coverage of one filing year's chunks."""
 
-    files = _year_filter(year)
+    files = year_filter(year)
     found.documents += len(chunks.ordinals)
     found.duplicates += [key for key, n in chunks.ids.items() if n > 1]
     found.incomplete += [

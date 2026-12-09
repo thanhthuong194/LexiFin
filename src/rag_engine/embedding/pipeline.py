@@ -10,8 +10,6 @@ from time import perf_counter
 from typing import Any
 
 from pyiceberg.exceptions import CommitFailedException
-from pyiceberg.expressions import BooleanExpression
-from pyiceberg.expressions.parser import parse
 from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.native_rag.embeddings import (
@@ -25,7 +23,9 @@ from src.data_pipeline.storage.iceberg import (
     open_gold_catalog,
     scan_batches,
     snapshot_total,
+    table_years,
     verify_append,
+    year_filter,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
 from src.data_pipeline.storage.native_rag.embeddings import EMBEDDINGS_SPEC
@@ -76,23 +76,6 @@ class _Pending:
     filing_date: date
     chunk_sha256: str
     text: str
-
-
-def year_filter(year: int) -> BooleanExpression:
-    """Data files of one `year(filing_date)` partition."""
-
-    return parse(f"filing_date >= '{year}-01-01' and filing_date < '{year + 1}-01-01'")
-
-
-def table_years(*tables: Table) -> list[int]:
-    """Filing years present in any of the tables (both are partitioned by
-    year), so vectors of a year the chunks no longer have are still seen."""
-
-    years: set[int] = set()
-    for table in tables:
-        for batch in scan_batches(table, ("filing_date",), batch_size=100_000):
-            years.update(day.year for day in batch["filing_date"].to_pylist())
-    return sorted(years)
 
 
 def stored_hashes(

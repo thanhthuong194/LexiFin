@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -111,9 +110,7 @@ def main() -> int:
     company outside the corpus), 1 when one failed (server error)."""
 
     args = parse_args()
-    configure_logging()
-    for noisy in ("httpx", "httpx2", "openai"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    configure_logging(quiet_http=True)
     questions = load_questions(args)
     if not questions:
         print("no question given", file=sys.stderr)

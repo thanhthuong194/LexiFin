@@ -30,8 +30,14 @@ def configure_logging(
     environment: str = "local",
     level: str = "INFO",
     json_output: bool = True,
+    quiet_http: bool = False,
 ) -> None:
-    """Configure application logging once at startup."""
+    """Configure application logging once at startup. `quiet_http` hides the
+    INFO line the HTTP and OpenAI clients log per request."""
+
+    if quiet_http:
+        for name in ("httpx", "httpx2", "openai"):
+            logging.getLogger(name).setLevel(logging.WARNING)
 
     log_level = getattr(logging, level.upper(), None)
 

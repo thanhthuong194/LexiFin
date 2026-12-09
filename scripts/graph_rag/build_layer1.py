@@ -68,11 +68,7 @@ def main() -> int:
             gold_dir,
             args.coverage or gold_dir / "graph_rag_layer1_coverage.md",
         )
-    for check in report.checks:
-        print(f"{check.status:4} {check.name}: {check.detail}")
-        for sample in check.samples:
-            print(f"       {sample}")
-    print(f"audit: {report.status}")
+    print(report.text())
     return 1 if report.status == "FAIL" else 0
 
 

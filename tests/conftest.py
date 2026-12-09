@@ -1,9 +1,28 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
+import structlog
+
+
+@pytest.fixture(autouse=True)
+def _isolated_structlog(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A script `main()` run in a test configures JSON logging; without this,
+    later tests in the process would inherit it (cached loggers keep it even
+    after a reset)."""
+
+    configure = structlog.configure
+
+    def uncached(**kwargs: Any) -> None:
+        configure(**{**kwargs, "cache_logger_on_first_use": False})
+
+    monkeypatch.setattr(structlog, "configure", uncached)
+    yield
+    structlog.reset_defaults()
+
 
 SEC_HEADER_TEMPLATE = """<SEC-DOCUMENT>{accession}.txt : {filed}
 <SEC-HEADER>{accession}.hdr.sgml : {filed}

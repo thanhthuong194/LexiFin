@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 from dataclasses import asdict
 from datetime import UTC, date, datetime
@@ -205,9 +204,7 @@ def main() -> int:
     server error or a degraded row remains (resume to retry), 2 on bad input."""
 
     args = parse_args()
-    configure_logging()
-    for noisy in ("httpx", "httpx2", "openai"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    configure_logging(quiet_http=True)
     if not args.compare:
         return run(args)
     if len(args.compare) < 2:

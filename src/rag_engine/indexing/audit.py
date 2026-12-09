@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import hashlib
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,11 +9,11 @@ from pyiceberg.table import Table
 from qdrant_client import QdrantClient, models
 
 from src.data_pipeline.quality.native_rag.audit import AuditReport
-from src.data_pipeline.storage.iceberg import open_gold_catalog_read_only
+from src.data_pipeline.storage.iceberg import open_gold_catalog_read_only, table_years
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
 from src.data_pipeline.storage.native_rag.embeddings import EMBEDDINGS_TABLE
 from src.data_pipeline.transforms.native_rag.context import embedded_text
-from src.rag_engine.embedding.pipeline import table_years
+from src.rag_engine.embedding.audit import cosine, sample_rank
 from src.rag_engine.indexing.companies import (
     collection_companies,
     gold_names,
@@ -81,10 +79,6 @@ class _Expected:
     point_problems: list[str] = field(default_factory=list)
 
 
-def _rank(chunk_id: str) -> str:
-    return hashlib.sha256(chunk_id.encode()).hexdigest()
-
-
 def _expected(
     chunks: Table, embeddings: Table, request: AuditRequest, client: QdrantClient
 ) -> _Expected:
@@ -102,7 +96,7 @@ def _expected(
                     continue
                 found.points += 1
                 wanted[point_id(row["chunk_id"])] = point_digest(row, request.corpus)
-                entry = (_rank(row["chunk_id"]), year, row["chunk_id"])
+                entry = (sample_rank(row["chunk_id"]), year, row["chunk_id"])
                 if len(found.ranked) < request.sample or entry[0] < found.ranked[-1][0]:
                     found.ranked = sorted([*found.ranked, entry])[: request.sample]
         stored = stored_points(client, request.collection, year_points(year))
@@ -146,14 +140,6 @@ def _samples(
     return samples
 
 
-def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
-    dot = math.fsum(a * b for a, b in zip(left, right, strict=True))
-    norms = math.sqrt(math.fsum(a * a for a in left)) * math.sqrt(
-        math.fsum(b * b for b in right)
-    )
-    return dot / norms if norms else 0.0
-
-
 def _index_problems(client: QdrantClient, name: str) -> list[str]:
     schema = client.get_collection(name).payload_schema
     wanted = {
@@ -187,7 +173,7 @@ def _point_problems(
     if (
         not flat
         or len(flat) != len(values)
-        or _cosine(flat, item.vector) < MIN_VECTOR_COSINE
+        or cosine(flat, item.vector) < MIN_VECTOR_COSINE
     ):
         problems.append(f"{chunk_id}: dense vector differs from Gold")
     sparse = vectors.get(SPARSE)

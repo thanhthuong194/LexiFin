@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 from pathlib import Path
 
@@ -36,9 +35,7 @@ def main() -> int:
     """Exit 0 when answered (a refusal included), 1 on a server error."""
 
     args = parse_args()
-    configure_logging()
-    for noisy in ("httpx", "httpx2", "openai"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+    configure_logging(quiet_http=True)
     retriever = retriever_from_args(args)
     generator = get_chat(args.generator_profile, cache_dir=args.llm_cache_dir)
     try:

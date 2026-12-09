@@ -11,7 +11,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from src.data_pipeline.pipelines.native_rag.chunks import run_native_rag_chunks
-from src.data_pipeline.quality.native_rag.audit import AuditReport, audit_chunks
+from src.data_pipeline.quality.native_rag.audit import audit_chunks
 from src.data_pipeline.transforms.native_rag.tokenizer import (
     QwenTokenCounter,
     tokenizer_path,
@@ -59,14 +59,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def print_report(report: AuditReport) -> None:
-    for check in report.checks:
-        print(f"{check.status:4} {check.name}: {check.detail}")
-        for sample in check.samples:
-            print(f"       {sample}")
-    print(f"audit: {report.status}")
-
-
 def main() -> int:
     """Exit 0 when the build completed and the audit has no FAIL, else 1."""
 
@@ -88,7 +80,7 @@ def main() -> int:
         gold_dir=args.gold_dir,
         sample_documents=args.sample_documents,
     )
-    print_report(report)
+    print(report.text())
     return 1 if report.status == "FAIL" else 0
 
 

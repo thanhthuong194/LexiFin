@@ -18,12 +18,13 @@ from src.data_pipeline.storage.iceberg import (
     scan_batches,
     snapshot_total,
     table_rules_version,
+    table_years,
     values_filter,
+    year_filter,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
 from src.data_pipeline.storage.native_rag.embeddings import EMBEDDINGS_TABLE
 from src.data_pipeline.transforms.native_rag.context import embedded_text
-from src.rag_engine.embedding.pipeline import table_years, year_filter
 from src.rag_engine.indexing.companies import gold_names, load_companies
 from src.rag_engine.indexing.qdrant_store import (
     DENSE,

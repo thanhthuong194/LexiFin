@@ -105,10 +105,8 @@ def write_audit(
     (args.gold_dir / "graph_rag_layer2_coverage.md").write_text(
         coverage, encoding="utf-8"
     )
-    for check in report.checks:
-        print(f"{check.status:4} {check.name}: {check.detail} {list(check.samples)}")
     print(json.dumps({name: len(rows) for name, rows in tables.items()}))
-    print(f"audit: {report.status}")
+    print(report.text())
     return 1 if report.status == "FAIL" else 0
 
 

@@ -13,7 +13,12 @@ from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.native_rag.embeddings import NORM_TOLERANCE
 from src.data_pipeline.quality.native_rag.audit import AuditReport
-from src.data_pipeline.storage.iceberg import open_gold_catalog_read_only, scan_batches
+from src.data_pipeline.storage.iceberg import (
+    open_gold_catalog_read_only,
+    scan_batches,
+    table_years,
+    year_filter,
+)
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
 from src.data_pipeline.storage.native_rag.embeddings import (
     EMBEDDINGS_SPEC,
@@ -25,8 +30,6 @@ from src.llm.types import LLMError
 from src.rag_engine.embedding.pipeline import (
     current_hashes,
     stale_vectors,
-    table_years,
-    year_filter,
 )
 from src.utils.logger import get_logger
 
@@ -61,7 +64,7 @@ def _vector_problems(batch: pa.RecordBatch) -> tuple[list[str], list[str]]:
     return wrong_size, not_unit
 
 
-def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
+def cosine(left: Sequence[float], right: Sequence[float]) -> float:
     dot = math.fsum(a * b for a, b in zip(left, right, strict=True))
     norms = math.sqrt(math.fsum(a * a for a in left)) * math.sqrt(
         math.fsum(b * b for b in right)
@@ -69,7 +72,7 @@ def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
     return dot / norms if norms else 0.0
 
 
-def _rank(chunk_id: str) -> str:
+def sample_rank(chunk_id: str) -> str:
     return hashlib.sha256(chunk_id.encode()).hexdigest()
 
 
@@ -120,7 +123,7 @@ def _audit_year(table: Table, chunks: Table, year: int, found: _Findings) -> Non
             stored[chunk_id] = digest
             if current.get(chunk_id) != digest:
                 continue
-            rank = _rank(chunk_id)
+            rank = sample_rank(chunk_id)
             # Python floats only for vectors that enter the sample.
             if len(found.sample) < found.sample_size or rank < found.sample[-1][0]:
                 entry = (rank, chunk_id, year, vectors[row].as_py())
@@ -226,7 +229,7 @@ def _reembed_problems(
     texts = _texts(chunks, chosen)
     vectors = embedder.embed_documents([texts[c] for _, c, _, _ in chosen])
     return [
-        f"{chunk_id}: cosine {cosine:.5f}"
+        f"{chunk_id}: cosine {similarity:.5f}"
         for (_, chunk_id, _, stored), vector in zip(chosen, vectors, strict=True)
-        if (cosine := _cosine(stored, vector)) < REEMBED_MIN_COSINE
+        if (similarity := cosine(stored, vector)) < REEMBED_MIN_COSINE
     ]
