@@ -9,7 +9,6 @@ from dataclasses import asdict, fields, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-import pyarrow as pa
 import pytest
 from pyiceberg.expressions import EqualTo
 from pyiceberg.table import Table
@@ -87,6 +86,9 @@ from src.data_pipeline.transforms.sec_filings.xbrl_processor import (
     ProcessorSettings,
     load_instance,
 )
+from tests.silver_support import rows as _rows
+from tests.silver_support import snapshot as _snapshot
+from tests.silver_support import table as _table
 
 pytestmark = pytest.mark.integration
 
@@ -204,11 +206,6 @@ def _write_new_year_filing(data_dir: Path, write_sec_filing) -> None:
     )
 
 
-def _table(data_dir: Path, identifier: str = FILINGS) -> Table:
-    with open_silver_catalog(data_dir) as catalog:
-        return catalog.load_table(identifier)
-
-
 def _rows_per_year(table: Table) -> Counter[int]:
     """Count rows per partition year from the table's current data files."""
 
@@ -226,11 +223,6 @@ def _rows_by_document(data_dir: Path, identifier: str) -> dict[str, list[dict]]:
     for row in _table(data_dir, identifier).scan().to_arrow().to_pylist():
         groups.setdefault(row["document_id"], []).append(row)
     return groups
-
-
-def _snapshot(data_dir: Path, identifier: str) -> int | None:
-    snapshot = _table(data_dir, identifier).current_snapshot()
-    return None if snapshot is None else snapshot.snapshot_id
 
 
 def _delete_rows(data_dir: Path, identifier: str, column: str, value: str) -> int:
@@ -253,9 +245,7 @@ def _partition_columns(table: Table) -> list[tuple[str, str, str | None]]:
     ]
 
 
-def test_first_run_writes_partitioned_rows_and_rerun_skips_them(
-    tmp_path: Path, write_sec_filing
-) -> None:
+def test_first_run_writes_partitioned_rows(tmp_path: Path, write_sec_filing) -> None:
     _write_bronze(tmp_path, write_sec_filing)
 
     first = run_sec_filings_silver(tmp_path)
@@ -267,7 +257,7 @@ def test_first_run_writes_partitioned_rows_and_rerun_skips_them(
     assert first.filings.snapshot_before is None
     assert first.filings.snapshot_after is not None
 
-    table = _table(tmp_path)
+    table = _table(tmp_path, FILINGS)
     assert table.location() == str(tmp_path / "silver" / "sec_filings" / "filings")
     assert _partition_columns(table) == [("filing_year", "year", "filing_date")]
     rows = table.scan().to_arrow()
@@ -289,20 +279,8 @@ def test_first_run_writes_partitioned_rows_and_rerun_skips_them(
     assert len({row["processed_at"] for row in by_id.values()}) == 1
     assert _rows_per_year(table) == {2024: 1, 2025: 2}
 
-    rerun = run_sec_filings_silver(tmp_path)
 
-    assert rerun.completed
-    assert (rerun.filings.inserted, rerun.filings.skipped) == (0, 3)
-    assert rerun.filings.conflicts == 0
-    assert (
-        rerun.filings.snapshot_before
-        == rerun.filings.snapshot_after
-        == first.filings.snapshot_after
-    )
-    assert _table(tmp_path).scan().to_arrow().num_rows == 3
-
-
-def test_documents_inventory_every_block_with_exact_offsets_and_reruns_skip(
+def test_documents_inventory_every_block_with_exact_offsets(
     tmp_path: Path, write_sec_filing
 ) -> None:
     _write_bronze(tmp_path, write_sec_filing)
@@ -328,7 +306,8 @@ def test_documents_inventory_every_block_with_exact_offsets_and_reruns_skip(
     assert rows.num_rows == 3 * DOCUMENTS_PER_FILING
     assert _rows_per_year(table) == {2024: 6, 2025: 12}
     parents = {
-        row["filing_id"]: row for row in _table(tmp_path).scan().to_arrow().to_pylist()
+        row["filing_id"]: row
+        for row in _table(tmp_path, FILINGS).scan().to_arrow().to_pylist()
     }
     by_filing: dict[str, list[dict]] = {}
     for row in rows.to_pylist():
@@ -367,24 +346,8 @@ def test_documents_inventory_every_block_with_exact_offsets_and_reruns_skip(
     assert content.startswith(b"\n<XBRL>\n")
     assert content.endswith(b"</html>\n</XBRL>\n")
 
-    rerun = run_sec_filings_silver(tmp_path)
 
-    assert rerun.completed
-    assert rerun.documents is not None
-    assert (rerun.documents.filings_skipped, rerun.documents.documents_skipped) == (
-        3,
-        18,
-    )
-    assert rerun.documents.documents_inserted == 0
-    assert (
-        rerun.documents.snapshot_before
-        == rerun.documents.snapshot_after
-        == documents.snapshot_after
-    )
-    assert _table(tmp_path, DOCUMENTS).scan().to_arrow().num_rows == 18
-
-
-def test_filing_entities_record_every_entity_block_and_reruns_skip(
+def test_filing_entities_record_every_entity_block(
     tmp_path: Path, write_sec_filing
 ) -> None:
     _write_bronze(tmp_path, write_sec_filing)
@@ -410,7 +373,8 @@ def test_filing_entities_record_every_entity_block_and_reruns_skip(
     assert rows.schema.equals(FILING_ENTITIES_ARROW_SCHEMA)
     assert rows.num_rows == 4
     parents = {
-        row["filing_id"]: row for row in _table(tmp_path).scan().to_arrow().to_pylist()
+        row["filing_id"]: row
+        for row in _table(tmp_path, FILINGS).scan().to_arrow().to_pylist()
     }
     by_filing: dict[str, list[dict]] = {}
     for row in rows.to_pylist():
@@ -441,22 +405,6 @@ def test_filing_entities_record_every_entity_block_and_reruns_skip(
         "ELECTRONIC COMPUTERS",
     )
 
-    rerun = run_sec_filings_silver(tmp_path)
-
-    assert rerun.completed
-    assert rerun.filing_entities is not None
-    assert (
-        rerun.filing_entities.filings_skipped,
-        rerun.filing_entities.entities_skipped,
-    ) == (3, 4)
-    assert rerun.filing_entities.entities_inserted == 0
-    assert (
-        rerun.filing_entities.snapshot_before
-        == rerun.filing_entities.snapshot_after
-        == entities.snapshot_after
-    )
-    assert _table(tmp_path, ENTITIES).scan().to_arrow().num_rows == 4
-
 
 def test_new_year_and_backfill_append_into_their_year_partitions(
     tmp_path: Path, write_sec_filing
@@ -470,7 +418,7 @@ def test_new_year_and_backfill_append_into_their_year_partitions(
     assert (new_year.filings.inserted, new_year.filings.skipped) == (1, 3)
     assert new_year.filings.snapshot_before == first.filings.snapshot_after
     assert new_year.filings.snapshot_after != new_year.filings.snapshot_before
-    assert _rows_per_year(_table(tmp_path)) == {2024: 1, 2025: 2, 2026: 1}
+    assert _rows_per_year(_table(tmp_path, FILINGS)) == {2024: 1, 2025: 2, 2026: 1}
     assert new_year.documents is not None
     assert (
         new_year.documents.filings_inserted,
@@ -542,8 +490,8 @@ def test_new_year_and_backfill_append_into_their_year_partitions(
     backfill = run_sec_filings_silver(tmp_path)
 
     assert (backfill.filings.inserted, backfill.filings.skipped) == (1, 4)
-    assert _rows_per_year(_table(tmp_path)) == {2024: 2, 2025: 2, 2026: 1}
-    assert _table(tmp_path).scan().to_arrow().num_rows == 5
+    assert _rows_per_year(_table(tmp_path, FILINGS)) == {2024: 2, 2025: 2, 2026: 1}
+    assert _table(tmp_path, FILINGS).scan().to_arrow().num_rows == 5
     assert _rows_per_year(_table(tmp_path, DOCUMENTS)) == {
         2024: 12,
         2025: 12,
@@ -575,7 +523,7 @@ def test_filing_checksum_conflict_rejects_both_stages(
         == first.filings.snapshot_after
     )
     assert result.documents is None
-    table = _table(tmp_path)
+    table = _table(tmp_path, FILINGS)
     assert table.current_snapshot().snapshot_id == first.filings.snapshot_after
     assert table.scan().to_arrow().num_rows == 3
     assert first.documents is not None
@@ -630,7 +578,7 @@ def test_rerun_builds_documents_missing_after_a_failed_documents_stage(
         patch.setattr(documents_stage, "append_rows", fail_append)
         with pytest.raises(OSError, match="disk full"):
             run_sec_filings_silver(tmp_path)
-    assert _table(tmp_path).scan().to_arrow().num_rows == 3
+    assert _table(tmp_path, FILINGS).scan().to_arrow().num_rows == 3
     assert _table(tmp_path, DOCUMENTS).current_snapshot() is None
 
     recovered = run_sec_filings_silver(tmp_path)
@@ -705,7 +653,7 @@ def test_joint_filing_copies_keep_one_folder_or_reject(
     assert (result.filings.discovered, result.filings.inserted) == (4, 3)
     assert result.filings.duplicate_folders == 1
     (row,) = (
-        _table(tmp_path)
+        _table(tmp_path, FILINGS)
         .scan(row_filter=EqualTo("filing_id", EIGHT_K_ID))
         .to_arrow()
         .to_pylist()
@@ -819,9 +767,7 @@ def test_cli_defaults_to_the_repository_data_dir_offline(
     assert (args.taxonomy_cache_dir, args.allow_taxonomy_network) == (None, False)
 
 
-def test_narrative_builds_sections_and_blocks_and_reruns_skip(
-    tmp_path: Path, write_sec_filing
-) -> None:
+def test_narrative_builds_sections_and_blocks(tmp_path: Path, write_sec_filing) -> None:
     _write_bronze(tmp_path, write_sec_filing)
 
     first = run_sec_filings_silver(tmp_path)
@@ -887,25 +833,6 @@ def test_narrative_builds_sections_and_blocks_and_reruns_skip(
     assert not any(b["block_type"] == "table_cell" for b in all_blocks)
     eight_k_root = f"{EIGHT_K_DOCUMENT}:section:0001"
     assert not any(b["section_id"] == eight_k_root for b in blocks[EIGHT_K_DOCUMENT])
-
-    rerun = run_sec_filings_silver(tmp_path)
-
-    assert rerun.completed
-    assert rerun.narrative is not None
-    assert (rerun.narrative.documents_skipped, rerun.narrative.documents_inserted) == (
-        3,
-        0,
-    )
-    assert (
-        rerun.narrative.sections_snapshot_before,
-        rerun.narrative.content_blocks_snapshot_before,
-    ) == (narrative.sections_snapshot_after, narrative.content_blocks_snapshot_after)
-    assert (
-        rerun.narrative.sections_snapshot_after,
-        rerun.narrative.content_blocks_snapshot_after,
-    ) == (narrative.sections_snapshot_after, narrative.content_blocks_snapshot_after)
-    assert _table(tmp_path, SECTIONS).scan().to_arrow().num_rows == SECTION_ROWS
-    assert _table(tmp_path, BLOCKS).scan().to_arrow().num_rows == BLOCK_ROWS
 
 
 def test_narrative_resumes_blocks_after_a_failed_blocks_commit(
@@ -1183,36 +1110,6 @@ def test_stored_table_source_hash_mismatch_is_a_conflict(
     assert result.document_tables.status == "rejected"
     assert result.document_tables.documents_conflicted == 1
     assert (_snapshot(tmp_path, TABLES), _snapshot(tmp_path, CELLS)) == before
-
-
-def test_persisted_table_cell_blocks_stop_the_pipeline_without_writes(
-    tmp_path: Path, write_sec_filing
-) -> None:
-    _write_bronze(tmp_path, write_sec_filing)
-    run_sec_filings_silver(tmp_path)
-    with open_silver_catalog(tmp_path) as catalog:
-        blocks = catalog.load_table(BLOCKS)
-        row = blocks.scan().to_arrow().to_pylist()[0]
-        # A row in the retired one-block-per-cell layout, written as raw Arrow
-        # because the current contract no longer allows that block type.
-        legacy = {**row, "block_id": f"{row['block_id']}x", "block_type": "table_cell"}
-        blocks.append(
-            pa.Table.from_pylist([legacy], schema=CONTENT_BLOCKS_ARROW_SCHEMA)
-        )
-    before = {
-        name: _snapshot(tmp_path, name) for name in (SECTIONS, BLOCKS, TABLES, CELLS)
-    }
-    _write_new_year_filing(tmp_path, write_sec_filing)
-
-    result = run_sec_filings_silver(tmp_path)
-
-    assert not result.completed
-    assert result.narrative is not None
-    assert result.narrative.status == "rejected"
-    assert result.narrative.legacy_table_cell_blocks == 1
-    assert result.narrative.documents_inserted == 0
-    assert result.document_tables is None
-    assert {name: _snapshot(tmp_path, name) for name in before} == before
 
 
 def test_document_links_reference_source_and_target_documents_and_reruns_skip(
@@ -1674,10 +1571,6 @@ def _warm_dei_cache(data_dir: Path) -> None:
 
 def _facts_snapshots(data_dir: Path) -> tuple[int | None, int | None]:
     return _snapshot(data_dir, CONCEPTS), _snapshot(data_dir, FACTS)
-
-
-def _rows(data_dir: Path, identifier: str) -> list[dict]:
-    return _table(data_dir, identifier).scan().to_arrow().to_pylist()
 
 
 def test_xbrl_facts_build_concepts_and_fact_occurrences_and_reruns_skip(

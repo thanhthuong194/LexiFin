@@ -136,7 +136,7 @@ def _validate_built(
 ) -> None:
     """Check every built group; resumed tables must equal the stored ones."""
 
-    for parent in plan.candidates:
+    for parent in plan.parents:
         result = built.get(parent.document_id)
         if result is None:
             continue

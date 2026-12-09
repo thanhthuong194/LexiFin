@@ -44,7 +44,6 @@ from src.data_pipeline.storage.iceberg import (
 from src.data_pipeline.storage.sec_filings.content_blocks import (
     CONTENT_BLOCKS_SPEC,
     CONTENT_BLOCKS_TABLE,
-    count_table_cell_blocks,
 )
 from src.data_pipeline.storage.sec_filings.documents import (
     DOCUMENTS_SPEC,
@@ -89,14 +88,11 @@ class NarrativeStageSummary:
     state) or failed (unreadable source, parse or validation error; a primary
     document without text fails); a rejected run counts would-be inserts and
     resumes in neither. Block metrics describe the documents built in this
-    run. `legacy_table_cell_blocks`
-    counts stored rows from the retired one-block-per-cell table layout; any
-    rejects the run until both narrative tables are rebuilt.
+    run.
     """
 
     status: Literal["completed", "rejected"] = "rejected"
     documents_considered: int = 0
-    legacy_table_cell_blocks: int = 0
     documents_inserted: int = 0
     documents_skipped: int = 0
     documents_resumed: int = 0
@@ -524,17 +520,6 @@ def _run_narrative(
     summary.content_blocks_snapshot_before = summary.content_blocks_snapshot_after = (
         current_snapshot_id(blocks_table)
     )
-    summary.legacy_table_cell_blocks = count_table_cell_blocks(blocks_table)
-    if summary.legacy_table_cell_blocks:
-        # Rebuilding would change block ordinals, IDs and section ranges of
-        # stored rows, so it must be a controlled operation, not a side effect.
-        logger.error(
-            "narrative_table_semantics_incompatible",
-            table_cell_blocks=summary.legacy_table_cell_blocks,
-            required_action="controlled rebuild of sec_filings.sections and "
-            "sec_filings.content_blocks",
-        )
-        return
     with timed_operation("narrative.read"):
         parents = sorted(
             read_narrative_documents(documents_table),

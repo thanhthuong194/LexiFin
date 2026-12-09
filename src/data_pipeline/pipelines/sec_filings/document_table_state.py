@@ -44,12 +44,6 @@ class TablePlan:
     blocks: Mapping[str, list[ContentBlockRecord]]
     resumed: dict[str, list[DocumentTableRecord]] = field(default_factory=dict)
 
-    @property
-    def candidates(self) -> Sequence[DocumentRecord]:
-        """Documents to parse, in parent order."""
-
-        return self.parents
-
 
 def document_context(parent: DocumentRecord) -> dict[str, str]:
     """Identify a document in logs."""
@@ -275,7 +269,7 @@ def verify_written(
     """
 
     tables_table, cells_table = tables
-    parents = plan.candidates
+    parents = plan.parents
     ids = {parent.document_id for parent in parents}
     files = filing_dates_filter({parent.filing_date for parent in parents})
     stored_tables = read_groups_in(tables_table, "document_id", ids, files=files)

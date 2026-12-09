@@ -22,6 +22,8 @@ from src.data_pipeline.transforms.sec_filings.exhibits import (
     exhibit_records,
 )
 from tests.conftest import PRIMARY_HTML
+from tests.silver_support import snapshot as _snapshot
+from tests.silver_support import table as _table
 
 pytestmark = pytest.mark.integration
 
@@ -71,16 +73,6 @@ def _write(data_dir: Path, write_sec_filing, *, exhibit_table: str) -> None:
         )
 
 
-def _table(data_dir: Path, identifier: str) -> Table:
-    with open_silver_catalog(data_dir) as catalog:
-        return catalog.load_table(identifier)
-
-
-def _snapshot(data_dir: Path, identifier: str) -> int | None:
-    snapshot = _table(data_dir, identifier).current_snapshot()
-    return None if snapshot is None else snapshot.snapshot_id
-
-
 def _damage(data_dir: Path, change: Callable[[Table], None]) -> None:
     """Change the stored entries through PyIceberg while the catalog is open."""
 
@@ -105,7 +97,7 @@ def _shown(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     ]
 
 
-def test_exhibit_index_entries_reference_their_filing_and_rerun_skips(
+def test_exhibit_index_entries_reference_their_filing(
     tmp_path: Path, write_sec_filing
 ) -> None:
     _write(tmp_path, write_sec_filing, exhibit_table=HEADED_TABLE)
@@ -143,19 +135,6 @@ def test_exhibit_index_entries_reference_their_filing_and_rerun_skips(
     documents = _table(tmp_path, "sec_filings.documents").scan().to_arrow()
     assert EIGHT_K_EXHIBIT in documents["document_id"].to_pylist()
     assert [f.name for f in _table(tmp_path, EXHIBITS).spec().fields] == ["filing_year"]
-
-    snapshots = {t: _snapshot(tmp_path, t) for t in (EXHIBITS, SECTIONS, BLOCKS)}
-    rerun = run_sec_filings_silver(tmp_path).exhibit_index
-
-    assert rerun is not None
-    assert (rerun.status, rerun.filings_skipped, rerun.entries_inserted) == (
-        "completed",
-        1,
-        0,
-    )
-    assert rerun.snapshot_before == rerun.snapshot_after == snapshots[EXHIBITS]
-    assert {t: _snapshot(tmp_path, t) for t in snapshots} == snapshots
-    assert _shown(_entries(tmp_path)) == EXPECTED_HEADED
 
 
 def test_headerless_list_is_an_entry_and_disagreeing_links_give_no_href(

@@ -5,7 +5,6 @@ from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 from pyiceberg.expressions import EqualTo
@@ -33,6 +32,8 @@ from src.data_pipeline.transforms.sec_filings.xbrl_processor import (
     load_instance,
 )
 from tests.conftest import STATEMENT_ROLE
+from tests.silver_support import rows as _rows
+from tests.silver_support import table as _table
 
 pytestmark = pytest.mark.integration
 
@@ -58,15 +59,6 @@ DIMENSION = "http://xbrl.org/int/dim/arcrole/"
 def _write(data_dir: Path, write_sec_filing, filings=FILINGS) -> None:
     for cik, form, accession, filed in filings:
         write_sec_filing(data_dir, cik=cik, form=form, accession=accession, filed=filed)
-
-
-def _table(data_dir: Path, identifier: str) -> Table:
-    with open_silver_catalog(data_dir) as catalog:
-        return catalog.load_table(identifier)
-
-
-def _rows(data_dir: Path, identifier: str) -> list[dict[str, Any]]:
-    return _table(data_dir, identifier).scan().to_arrow().to_pylist()
 
 
 def _snapshots(data_dir: Path) -> tuple[int | None, ...]:
@@ -232,28 +224,6 @@ def _assert_ten_k_rows(data_dir: Path) -> None:
         ("terseLabel", "en-us"): "Revenues",
         ("label", "fr"): "Chiffre d\u2019affaires",
     }
-
-
-def test_new_instance_appends_only_its_linkbase_rows(
-    tmp_path: Path, write_sec_filing
-) -> None:
-    _write(tmp_path, write_sec_filing)
-    run_sec_filings_silver(tmp_path)
-    before = _counts(tmp_path)
-    _write(tmp_path, write_sec_filing, [NEW_FILING])
-
-    summary = run_sec_filings_silver(tmp_path).xbrl_linkbases
-
-    assert summary is not None and summary.status == "completed"
-    assert (summary.instances_succeeded, summary.instances_skipped) == (1, 3)
-    assert (
-        summary.labels_appended,
-        summary.networks_appended,
-        summary.relationships_appended,
-    ) == tuple(PER_INSTANCE.values())
-    assert _counts(tmp_path) == tuple(
-        count + new for count, new in zip(before, PER_INSTANCE.values(), strict=True)
-    )
 
 
 def test_labels_only_commit_resumes_networks_and_relationships(

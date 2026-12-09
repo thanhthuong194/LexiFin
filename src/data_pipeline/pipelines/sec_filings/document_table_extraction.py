@@ -66,7 +66,7 @@ def _extract(
 
     extracted: dict[str, tuple[RawTable, ...]] = {}
     verified_documents = verified_bytes = 0
-    for parent in plan.candidates:
+    for parent in plan.parents:
         stored = plan.blocks[parent.document_id]
         context = document_context(parent)
         with log_context(document_id=parent.document_id, form=parent.document_type):
@@ -145,7 +145,7 @@ def extract_document_tables(
     """
 
     result = TableExtraction()
-    with timed_operation("tables.extract_tables", documents=len(plan.candidates)):
+    with timed_operation("tables.extract_tables", documents=len(plan.parents)):
         extracted = _extract(plan, bronze, result)
     with timed_operation("tables.build_grid", documents=len(extracted)):
         _build(plan, extracted, processed_at, result)

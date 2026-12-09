@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 from pyiceberg.catalog import Catalog
-from pyiceberg.expressions import BooleanExpression
+from pyiceberg.expressions import AlwaysTrue, BooleanExpression
 from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.sec_filings.documents import DocumentRecord
@@ -255,13 +255,9 @@ def _read_documents(
     table: Table,
     column: str,
     values: Collection[str],
-    files: BooleanExpression | None = None,
+    files: BooleanExpression,
 ) -> list[DocumentRecord]:
-    groups = (
-        read_groups_in(table, column, values)
-        if files is None
-        else read_groups_in(table, column, values, files=files)
-    )
+    groups = read_groups_in(table, column, values, files=files)
     return [
         DocumentRecord.model_validate(row) for rows in groups.values() for row in rows
     ]
@@ -357,6 +353,7 @@ def _run_xbrl(
                     for r in rows
                     for i in r["source_document_ids"]
                 },
+                AlwaysTrue(),
             )
         }
         children = {
