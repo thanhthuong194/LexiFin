@@ -16,9 +16,9 @@ from src.evals.sampling import (
     read_exclusion,
     sample_tasks,
     split_batches,
-    write_tasks,
+    task_json,
 )
-from src.evals.testset import SetManifest, dump_json
+from src.evals.testset import SetManifest, dump_json, write_jsonl
 from src.utils.logger import configure_logging
 
 
@@ -128,9 +128,9 @@ def main() -> int:
         chunks_rules_version=rules_version,
     )
     dump_json(out / "set.json", manifest.model_dump(mode="json"))
-    write_tasks(out / "tasks.jsonl", tasks)
+    write_jsonl(out / "tasks.jsonl", map(task_json, tasks))
     for number, batch in enumerate(split_batches(tasks, args.batches), start=1):
-        write_tasks(out / "batches" / f"batch_{number}.jsonl", batch)
+        write_jsonl(out / "batches" / f"batch_{number}.jsonl", map(task_json, batch))
     summary = {"tasks": len(tasks), "seed": args.seed, **coverage_summary(tasks)}
     dump_json(out / "coverage.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2))

@@ -5,9 +5,11 @@ Retrieval and answers are scored against the same frozen question set.
 ## Layout
 
 - `evals/sets/<v>/` (tracked): `set.json` (`SetManifest`: seed, `as_of`),
-  `tasks.jsonl` (sampled `EvalTask`s), `batches/` (tasks split per writer),
-  `drafts/` (writers' `DraftQuestion`s), `questions.jsonl` (checked
-  `EvalQuestion`s), `check_report.md`, `coverage.json`.
+  `tasks.jsonl` (sampled `EvalTask`s), `drafts/` (writers' `DraftQuestion`s),
+  `questions.jsonl` (checked `EvalQuestion`s), `check_report.md`.
+  `sample_testset.py` also writes `batches/` (tasks per writer:
+  `split_batches(tasks, N)`, so drafts `batch_<n>` map back) and
+  `coverage.json`; v2 does not keep them.
 - `evals/runs/`, `evals/cache/` (gitignored): eval runs, query-model replies.
 - Code: `src/evals/` (`testset` schema, `sampling`, `checks`, `numbers`,
   `retrieval_eval`, `answer_eval`, `answer_judge`), scripts in `scripts/evals/`.
@@ -64,7 +66,10 @@ Retrieval and answers are scored against the same frozen question set.
    else `test`, so adding or dropping questions moves no other; the report
    shows the balance per type and tag. v1.x sets keep `split` null and
    their `questions.jsonl` byte-identical (v2 fields at defaults are left
-   out).
+   out). v2 (with its dev-only additions) is rebuilt by
+   `check_testset.py --set-dir evals/sets/v2 --tasks evals/sets/v2/tasks.jsonl evals/sets/v2/extra/tasks.jsonl --drafts evals/sets/v2/drafts evals/sets/v2/extra/drafts --assign-splits --data-dir <silver> --gold-dir <gold>`
+   (500-company Silver/Gold); add `--out`/`--report` elsewhere to compare
+   without touching the frozen `questions.jsonl`.
    A person (or a non-Claude LLM) reviews a sample, shown the full passages,
    not only the quotes; then the set is frozen (never edited; a change is a
    new version).
@@ -159,28 +164,6 @@ with tickers and aliases, `persona`, `mention_style`, `question_type`, `fact`,
 
 ### v2 additions
 
-Full prompt: `docs/plans/eval_v2_writer_prompt.md` (keep in sync).
-
-- `mention_style` `former_name`: one of the company's `former_names`.
-- Tag `relative_time`: phrase the period relatively ("last quarter",
-  "năm ngoái"), read against `as_of` in `set.json`; without the tag, never.
-- `calc`: ask for the derived figure (growth, margin, share, CAGR) without
-  the operands; the reference states `computed.value` (percent to 1
-  decimal) with its direction (rose/fell) and its operands; one group per
-  passage quoting each operand's row with its value.
-- `ranking`: ask for the highest or the lowest; name all listed companies;
-  the reference lists every one with its value, in `computed.order`
-  (highest first), or lowest first when the question asks for the lowest;
-  one group per passage.
-- `temporal_change`: one group per passage (two fiscal years, different
-  quotes); the reference names the change and both years.
-- `event_8k`: the event of the 8-K item, with the 8-K's month/year.
-- `relation`: `hint` holds the matched snippet; ask about that
-  relationship; the reference states it as the passage does, both parties.
-- `aggregation`: the topic is in `hint`; the reference says yes/no for
-  every listed company (companies in `cell.without_topic` are "no", with a
-  negation in their sentence); one group per company that says it.
-- `false_premise`: ask naturally assuming `hint`; the reference denies it
-  ("No, ...", "did not") and states the true fact with its direction (and
-  `computed.value` if given); with `computed`, quote each operand's row
-  (one group per passage used), else one group.
+Types and rules added for v2 (`former_name`, `relative_time`, `calc`,
+`ranking`, `temporal_change`, `event_8k`, `relation`, `aggregation`,
+`false_premise`): `docs/plans/eval_v2_writer_prompt.md`.

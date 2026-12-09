@@ -7,18 +7,16 @@ Compare: eval_retrieval.py --compare RUN_DIR RUN_DIR ...
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from src.data_pipeline.storage.bronze import sha256_file
 from src.evals.retrieval_eval import (
     HEADLINE,
     Probe,
@@ -35,14 +33,15 @@ from src.evals.retrieval_eval import (
     select,
     write_outputs,
 )
-from src.evals.testset import (
-    LANGUAGES,
-    EvalQuestion,
-    SetManifest,
-    Split,
-    dump_json,
-    read_jsonl,
+from src.evals.runs import (
+    add_set_arguments,
+    differences,
+    new_run_dir,
+    questions_entry,
+    read_config,
+    retriever_models,
 )
+from src.evals.testset import EvalQuestion, SetManifest, dump_json, read_jsonl
 from src.rag_engine.retrieval.factory import (
     add_retriever_arguments,
     retriever_from_args,
@@ -69,24 +68,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Score retrieval against a frozen question set, or compare runs"
     )
-    parser.add_argument(
-        "--questions", type=Path, default=EVALS / "sets" / "v1.2" / "questions.jsonl"
-    )
-    parser.add_argument("--data-dir", type=Path, default=REPOSITORY_ROOT / "data")
-    parser.add_argument("--gold-dir", type=Path, help="Default: --data-dir")
+    add_set_arguments(parser, EVALS)
     add_retriever_arguments(parser)
-    parser.add_argument("--languages", nargs="+", choices=LANGUAGES, default=LANGUAGES)
-    parser.add_argument(
-        "--split",
-        choices=get_args(Split),
-        help="Only questions of this split (v2+ sets)",
-    )
-    parser.add_argument("--limit", type=int, help="First N questions (of the split)")
     parser.add_argument(
         "--today", type=date.fromisoformat, help="Default: as_of of set.json"
     )
-    parser.add_argument("--label", default="run")
-    parser.add_argument("--out-dir", type=Path, default=EVALS / "runs")
     parser.add_argument("--resume", type=Path, help="Run directory to continue")
     parser.add_argument("--compare", type=Path, nargs="+", help="Run directories")
     parser.add_argument("--stat-test", choices=("student", "fisher"), default="student")
@@ -97,14 +83,6 @@ def parse_args() -> argparse.Namespace:
     if not args.no_llm and args.llm_cache_dir is None:
         args.llm_cache_dir = EVALS / "cache" / "llm"
     return args
-
-
-def conflicts(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-    return [
-        k
-        for k in RESUME_KEYS
-        if k in new and json.dumps(old.get(k)) != json.dumps(new[k])
-    ]
 
 
 def run(args: argparse.Namespace) -> int:
@@ -127,11 +105,7 @@ def run(args: argparse.Namespace) -> int:
     config: dict[str, Any] = {
         "label": args.label,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "questions": {
-            "path": str(args.questions),
-            "sha256": sha256_file(args.questions),
-            "count": len(questions),
-        },
+        "questions": questions_entry(args.questions, len(questions)),
         "languages": list(args.languages),
         "split": args.split,
         "limit": args.limit,
@@ -147,21 +121,14 @@ def run(args: argparse.Namespace) -> int:
     }
     if args.resume:
         run_dir = args.resume
-        previous = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
-        differ = conflicts(previous, config) + (
-            ["questions"]
-            if previous["questions"]["sha256"] != config["questions"]["sha256"]
-            else []
-        )
-        if differ:
+        previous = read_config(run_dir)
+        if differ := differences(previous, config, RESUME_KEYS):
             print(f"resumed run differs in {', '.join(differ)}", file=sys.stderr)
             return 2
         config = previous | {k: v for k, v in config.items() if k in RESUME_KEYS}
         done = resume_rows(run_dir / "results.jsonl")
     else:
-        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-        run_dir = args.out_dir / f"{stamp}_{args.label}"
-        run_dir.mkdir(parents=True)
+        run_dir = new_run_dir(args.out_dir, args.label)
         done = []
     todo = pending(questions, args.languages, done)
     print(f"{run_dir}: {len(todo)} to retrieve, {len(done)} done", file=sys.stderr)
@@ -169,13 +136,9 @@ def run(args: argparse.Namespace) -> int:
         retriever = retriever_from_args(args, today=today)
         found = {
             "collections": {n: t.collection for n, t in retriever.targets.items()},
-            "models": {
-                "query": retriever.chat.model if retriever.chat else None,
-                "embedding": retriever.embedder.model,
-                "rerank": retriever.reranker.model if retriever.reranker else None,
-            },
+            "models": retriever_models(retriever),
         }
-        if args.resume and (differ := conflicts(config, found)):
+        if args.resume and (differ := differences(config, found, RESUME_KEYS)):
             print(f"resumed run differs in {', '.join(differ)}", file=sys.stderr)
             return 2
         config |= found | {"retriever_notes": retriever.notes}

@@ -1219,18 +1219,6 @@ def question_json(question: EvalQuestion) -> str:
     return question.model_dump_json(exclude=_unset_fields(question))
 
 
-def write_questions(path: Path, questions: Iterable[EvalQuestion]) -> int:
-    """`questions.jsonl`, as `testset.write_jsonl` (temp file, then rename)
-    with `question_json` lines; returns the count."""
-
-    lines = [question_json(q) + "\n" for q in questions]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text("".join(lines), encoding="utf-8")
-    temporary.replace(path)
-    return len(lines)
-
-
 def _unset_fields(question: EvalQuestion) -> dict[str, bool | dict[int, set[str]]]:
     defaults = EvalQuestion.model_fields
     exclude: dict[str, bool | dict[int, set[str]]] = {

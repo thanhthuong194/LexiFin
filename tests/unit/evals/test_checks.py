@@ -26,7 +26,6 @@ from src.evals.checks import (
     uses_style,
     widen_evidence,
     wording,
-    write_questions,
 )
 from src.evals.testset import (
     CompanyRef,
@@ -38,6 +37,7 @@ from src.evals.testset import (
     ExpectedFilters,
     TaskPassage,
     XbrlFact,
+    write_jsonl,
 )
 
 pytestmark = pytest.mark.unit
@@ -891,7 +891,7 @@ def test_question_json_leaves_out_v2_defaults(tmp_path: Path) -> None:
     assert '"sector"' not in line
     assert EvalQuestion.model_validate_json(line) == v2
     path = tmp_path / "questions.jsonl"
-    assert write_questions(path, [v1, v2]) == 2
+    assert write_jsonl(path, map(question_json, [v1, v2])) == 2
     assert path.read_text(encoding="utf-8").splitlines() == [question_json(v1), line]
 
 

@@ -47,9 +47,12 @@ from src.evals.retrieval_eval import (
     Groups,
     Row,
     Scored,
+    append_row,
     breakdown,
     load_rows,
+    md_table,
     means,
+    metric_cell,
     retried,
 )
 from src.evals.testset import EvalQuestion, Language
@@ -222,7 +225,7 @@ def collect(
     with path.open("a", encoding="utf-8") as handle:
         for question, language in pairs:
             row = answer_row(steps, question, language, relevance.get(question.id, []))
-            _write(handle, row)
+            append_row(handle, row)
 
 
 def rejudge(
@@ -240,12 +243,7 @@ def rejudge(
                 answer = Answer.model_validate(row["answer"])
                 _judge(judge, question, row, answer)
                 row["metrics"] = row_metrics(question, row)
-            _write(handle, row)
-
-
-def _write(handle: Any, row: Row) -> None:
-    handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
-    handle.flush()
+            append_row(handle, row)
 
 
 # Metrics
@@ -418,11 +416,6 @@ def summary(scored: Sequence[Scored], languages: Sequence[str]) -> dict[str, Any
 # Report
 
 
-def _table(header: Sequence[str], lines: Iterable[Sequence[str]]) -> list[str]:
-    rows = [header, ["---"] * len(header), *lines]
-    return [*("| " + " | ".join(row) + " |" for row in rows), ""]
-
-
 def _metric_table(columns: Mapping[str, Sequence[Scored]]) -> list[str]:
     found = {name: means(items) for name, items in columns.items()}
     keys = [
@@ -430,13 +423,9 @@ def _metric_table(columns: Mapping[str, Sequence[Scored]]) -> list[str]:
         for k in METRIC_KEYS
         if k not in OPTIONAL_KEYS or any(k in m for m in found.values())
     ]
-
-    def cell(value: tuple[float, int] | None) -> str:
-        return "–" if value is None else f"{value[0]:.3f} ({value[1]})"
-
-    return _table(
+    return md_table(
         ["metric", *columns],
-        ([k, *(cell(m.get(k)) for m in found.values())] for k in keys),
+        ([k, *(metric_cell(m.get(k)) for m in found.values())] for k in keys),
     )
 
 

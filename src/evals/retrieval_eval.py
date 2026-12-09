@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TextIO
 
 import numpy as np
 import pyarrow as pa
@@ -323,8 +323,14 @@ def collect(
                     "question": question.text(language),
                     "error": f"{type(error).__name__}: {error}"[:500],
                 }
-            handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
-            handle.flush()
+            append_row(handle, row)
+
+
+def append_row(handle: TextIO, row: Row) -> None:
+    """One JSON line, flushed so an interrupted run resumes after it."""
+
+    handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    handle.flush()
 
 
 def load_rows(path: Path) -> list[Row]:
@@ -611,13 +617,13 @@ def dimension_values(item: Scored, name: str) -> list[str]:
     return [names.get(v, v) for v in values]
 
 
-def _cell(value: tuple[float, int] | None, *, count: bool = True) -> str:
+def metric_cell(value: tuple[float, int] | None, *, count: bool = True) -> str:
     if value is None:
         return "–"
     return f"{value[0]:.3f} ({value[1]})" if count else f"{value[0]:.3f}"
 
 
-def _table(header: Sequence[str], lines: Iterable[Sequence[str]]) -> list[str]:
+def md_table(header: Sequence[str], lines: Iterable[Sequence[str]]) -> list[str]:
     return [
         "| " + " | ".join(header) + " |",
         "|" + "---|" * len(header),
@@ -656,14 +662,14 @@ def breakdown(
                 value,
                 str(len({s.question.id for s in items})),
                 *(
-                    _cell(per[lang].get(k), count=False)
+                    metric_cell(per[lang].get(k), count=False)
                     for k in keys
                     for lang in languages
                 ),
             ]
         )
     header = [name, "questions", *(f"{k} {lang}" for k in keys for lang in languages)]
-    return [f"### {name}", "", *_table(header, lines)]
+    return [f"### {name}", "", *md_table(header, lines)]
 
 
 def _timings(scored: Sequence[Scored], languages: Sequence[str]) -> list[str]:
@@ -682,7 +688,7 @@ def _timings(scored: Sequence[Scored], languages: Sequence[str]) -> list[str]:
                 else "–"
             )
         lines.append(line)
-    return _table(["stage (s)", *(f"{lang} mean / p95" for lang in languages)], lines)
+    return md_table(["stage (s)", *(f"{lang} mean / p95" for lang in languages)], lines)
 
 
 def _failure(item: Scored) -> list[str]:
@@ -742,9 +748,9 @@ def render_report(config: Mapping[str, Any], scoring: Scoring) -> str:
         "",
         "## Overall",
         "",
-        *_table(
+        *md_table(
             ["metric", *columns],
-            ([k, *(_cell(c.get(k)) for c in columns.values())] for k in shown),
+            ([k, *(metric_cell(c.get(k)) for c in columns.values())] for k in shown),
         ),
         "## Breakdowns",
         "",

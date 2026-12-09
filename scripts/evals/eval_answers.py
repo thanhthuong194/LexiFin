@@ -7,13 +7,12 @@ Rejudge: eval_answers.py --rejudge RUN_DIR  (stored answers, new run directory)
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPOSITORY_ROOT))
@@ -36,14 +35,15 @@ from src.evals.retrieval_eval import (
     resume_rows,
     select,
 )
-from src.evals.testset import (
-    LANGUAGES,
-    EvalQuestion,
-    SetManifest,
-    Split,
-    dump_json,
-    read_jsonl,
+from src.evals.runs import (
+    add_set_arguments,
+    differences,
+    new_run_dir,
+    questions_entry,
+    read_config,
+    retriever_models,
 )
+from src.evals.testset import EvalQuestion, SetManifest, dump_json, read_jsonl
 from src.llm import get_chat
 from src.rag_engine.generation.answer import generate_answer
 from src.rag_engine.retrieval.factory import (
@@ -74,24 +74,11 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate and score answers for a frozen question set"
     )
-    parser.add_argument(
-        "--questions", type=Path, default=EVALS / "sets" / "v1.2" / "questions.jsonl"
-    )
-    parser.add_argument("--data-dir", type=Path, default=REPOSITORY_ROOT / "data")
-    parser.add_argument("--gold-dir", type=Path, help="Default: --data-dir")
+    add_set_arguments(parser, EVALS)
     add_retriever_arguments(parser)
     parser.add_argument("--generator-profile", default="generator")
     parser.add_argument("--judge-profile", default="judge")
     parser.add_argument("--judge", action="store_true", help="Also judge answers")
-    parser.add_argument("--languages", nargs="+", choices=LANGUAGES, default=LANGUAGES)
-    parser.add_argument(
-        "--split",
-        choices=get_args(Split),
-        help="Only questions of this split (v2+ sets)",
-    )
-    parser.add_argument("--limit", type=int, help="First N questions (of the split)")
-    parser.add_argument("--label", default="run")
-    parser.add_argument("--out-dir", type=Path, default=EVALS / "runs")
     runs = parser.add_mutually_exclusive_group()
     runs.add_argument("--resume", type=Path, help="Run directory to continue")
     runs.add_argument("--rejudge", type=Path, help="Run directory to judge again")
@@ -102,35 +89,8 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def read_config(run_dir: Path) -> dict[str, Any]:
-    loaded: dict[str, Any] = json.loads(
-        (run_dir / "config.json").read_text(encoding="utf-8")
-    )
-    return loaded
-
-
-def questions_entry(path: Path, count: int) -> dict[str, Any]:
-    return {"path": str(path), "sha256": sha256_file(path), "count": count}
-
-
-def new_run_dir(args: argparse.Namespace) -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    run_dir: Path = args.out_dir / f"{stamp}_answers_{args.label}"
-    run_dir.mkdir(parents=True)
-    return run_dir
-
-
-def differences(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-    """Config entries (and the questions' sha256) a resumed run changes."""
-
-    changed = [
-        k
-        for k in RESUME_KEYS
-        if k in new and json.dumps(old.get(k)) != json.dumps(new[k])
-    ]
-    if "questions" in new and old["questions"]["sha256"] != new["questions"]["sha256"]:
-        changed.insert(0, "questions")
-    return changed
+def new_run_dir_for(args: argparse.Namespace) -> Path:
+    return new_run_dir(args.out_dir, f"answers_{args.label}")
 
 
 def judge_step(args: argparse.Namespace) -> tuple[Judge, str]:
@@ -165,7 +125,7 @@ def run_rejudge(args: argparse.Namespace) -> int:
         print(f"{args.rejudge} has no passage texts: cannot rejudge", file=sys.stderr)
         return 2
     judge, model = judge_step(args)
-    run_dir = new_run_dir(args)
+    run_dir = new_run_dir_for(args)
     config = source | {
         "label": args.label,
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -210,13 +170,13 @@ def run(args: argparse.Namespace) -> int:
     if args.resume:
         run_dir = args.resume
         previous = read_config(run_dir)
-        if differ := differences(previous, config):
+        if differ := differences(previous, config, RESUME_KEYS):
             print(f"resumed run differs in {', '.join(differ)}", file=sys.stderr)
             return 2
         config = previous
         done = resume_rows(run_dir / ANSWERS)
     else:
-        run_dir = new_run_dir(args)
+        run_dir = new_run_dir_for(args)
         done = []
     todo = pending(questions, args.languages, done)
     print(f"{run_dir}: {len(todo)} to answer, {len(done)} done", file=sys.stderr)
@@ -225,14 +185,12 @@ def run(args: argparse.Namespace) -> int:
         retriever = retriever_from_args(args, today=today)
         generator = get_chat(args.generator_profile, cache_dir=args.llm_cache_dir)
         judge, judge_model = judge_step(args) if args.judge else (None, None)
-        models = {
-            "query": retriever.chat.model if retriever.chat else None,
-            "embedding": retriever.embedder.model,
-            "rerank": retriever.reranker.model if retriever.reranker else None,
+        models = retriever_models(retriever) | {
             "generator": generator.model,
             "judge": judge_model,
         }
-        if args.resume and (differ := differences(config, {"models": models})):
+        new = {"models": models}
+        if args.resume and (differ := differences(config, new, RESUME_KEYS)):
             print(f"resumed run differs in {', '.join(differ)}", file=sys.stderr)
             return 2
         config |= {"models": models, "retriever_notes": retriever.notes}

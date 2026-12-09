@@ -305,18 +305,16 @@ def read_jsonl[M: BaseModel](path: Path, model: type[M]) -> list[M]:
         return [model.model_validate_json(line) for line in handle if line.strip()]
 
 
-def write_jsonl(path: Path, rows: Iterable[BaseModel]) -> int:
-    """Write rows atomically (temp file, then rename); returns the count."""
+def write_jsonl(path: Path, lines: Iterable[str]) -> int:
+    """JSON `lines` (one per row, no newline) written atomically (temp file,
+    then rename); returns the count."""
 
+    rows = [f"{line}\n" for line in lines]
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    count = 0
-    with temporary.open("w", encoding="utf-8") as handle:
-        for row in rows:
-            handle.write(row.model_dump_json() + "\n")
-            count += 1
+    temporary.write_text("".join(rows), encoding="utf-8")
     temporary.replace(path)
-    return count
+    return len(rows)
 
 
 def dump_json(path: Path, value: object) -> None:

@@ -19,10 +19,11 @@ passes them to `plan_fact_tasks`.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 from itertools import combinations
 from typing import Literal
 
@@ -582,7 +583,7 @@ class FactPicker:
         self,
         options: Sequence[Option],
         quota: int,
-        place: _Placer,
+        place: Callable[[Sequence[Point]], Placed | None],
     ) -> list[tuple[Option, Placed]]:
         live = list(options)
         picked: list[tuple[Option, Placed]] = []
@@ -604,21 +605,6 @@ class FactPicker:
             self.used_points.update(keys)
             picked.append((option, placed))
         return picked
-
-
-class _Placer:
-    """`cover` bound to the chunks read for the sampled facts."""
-
-    def __init__(
-        self,
-        chunks_of: Mapping[str, Sequence[ChunkMeta]],
-        texts: Mapping[str, ChunkText],
-    ) -> None:
-        self.chunks_of = chunks_of
-        self.texts = texts
-
-    def __call__(self, points: Sequence[Point]) -> Placed | None:
-        return cover(points, self.chunks_of, self.texts)
 
 
 # --- entry points --------------------------------------------------------------
@@ -729,7 +715,7 @@ def plan_fact_tasks(
 
     seed = settings.seed
     picker = FactPicker(seed)
-    place = _Placer(chunks_of, texts)
+    place = partial(cover, chunks_of=chunks_of, texts=texts)
     plans: tuple[tuple[QuestionType, list[Option]], ...] = (
         ("ranking", ranking_options(inputs.series, inputs.sectors, seed)),
         ("false_premise", false_premise_options(inputs.series, inputs.companies)),

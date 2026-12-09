@@ -2055,15 +2055,6 @@ def task_json(task: EvalTask) -> str:
     return task.model_dump_json(exclude=exclude)
 
 
-def write_tasks(path: Path, tasks: Sequence[EvalTask]) -> None:
-    """`tasks` as JSON lines (`task_json`), written to a temp file first."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.with_name(path.name + ".tmp")
-    staged.write_text("".join(f"{task_json(t)}\n" for t in tasks), encoding="utf-8")
-    staged.replace(path)
-
-
 def split_batches(tasks: Sequence[EvalTask], batches: int) -> list[list[EvalTask]]:
     """Tasks dealt round-robin into `batches` lists (types already interleaved)."""
 
