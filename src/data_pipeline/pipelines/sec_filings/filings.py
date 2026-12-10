@@ -24,10 +24,12 @@ from src.data_pipeline.storage.iceberg import (
     append_verified,
     open_silver_catalog,
 )
-from src.data_pipeline.storage.sec_filings.filings import (
-    FILINGS_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
     StoredChecksums,
     read_stored_checksums,
+)
+from src.data_pipeline.storage.sec_filings.tables import (
+    FILINGS_SPEC,
 )
 from src.data_pipeline.transforms.sec_filings.filings import (
     build_filing_record,

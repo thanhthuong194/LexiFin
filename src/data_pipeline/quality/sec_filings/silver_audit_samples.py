@@ -57,31 +57,25 @@ from src.data_pipeline.quality.sec_filings.xbrl_linkbases import network_problem
 from src.data_pipeline.storage.bronze import (
     SecBronze,
 )
-from src.data_pipeline.storage.sec_filings.content_blocks import CONTENT_BLOCKS_TABLE
-from src.data_pipeline.storage.sec_filings.document_table_cells import (
-    DOCUMENT_TABLE_CELLS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.document_tables import DOCUMENT_TABLES_TABLE
-from src.data_pipeline.storage.sec_filings.documents import (
-    DOCUMENTS_TABLE,
+from src.data_pipeline.storage.sec_filings.readers import (
     is_narrative_document,
     read_document_content,
 )
-from src.data_pipeline.storage.sec_filings.filing_entities import FILING_ENTITIES_TABLE
-from src.data_pipeline.storage.sec_filings.filings import FILINGS_TABLE
-from src.data_pipeline.storage.sec_filings.sections import SECTIONS_TABLE
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_TABLE,
+    DOCUMENT_TABLE_CELLS_TABLE,
+    DOCUMENT_TABLES_TABLE,
+    DOCUMENTS_TABLE,
+    FILING_ENTITIES_TABLE,
+    FILINGS_TABLE,
+    SECTIONS_TABLE,
     XBRL_CONTEXTS_TABLE,
-    XBRL_INSTANCES_TABLE,
-    XBRL_UNITS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_enrichment import (
     XBRL_DIMENSIONS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_facts import XBRL_FACTS_TABLE
-from src.data_pipeline.storage.sec_filings.xbrl_linkbases import (
+    XBRL_FACTS_TABLE,
+    XBRL_INSTANCES_TABLE,
     XBRL_NETWORKS_TABLE,
     XBRL_RELATIONSHIPS_TABLE,
+    XBRL_UNITS_TABLE,
 )
 from src.data_pipeline.transforms.sec_filings.document_tables import (
     build_document_tables,

@@ -44,25 +44,23 @@ from src.data_pipeline.storage.iceberg import (
     summarize_groups,
     verify_written_groups,
 )
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
-    XBRL_CONTEXTS_SPEC,
-    XBRL_UNITS_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
+    read_concept_hashes,
+    read_contexts_by_instance,
+    read_fact_hashes,
     read_filing_documents,
     read_instances_with_sources,
+    read_refs_by_instance,
 )
-from src.data_pipeline.storage.sec_filings.xbrl_enrichment import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    XBRL_CONCEPTS_SPEC,
+    XBRL_CONTEXTS_SPEC,
     XBRL_DIMENSIONS_SPEC,
     XBRL_DIMENSIONS_TABLE,
     XBRL_FACT_FOOTNOTES_SPEC,
     XBRL_FACT_FOOTNOTES_TABLE,
-    read_contexts_by_instance,
-    read_fact_hashes,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_facts import (
-    XBRL_CONCEPTS_SPEC,
     XBRL_FACTS_SPEC,
-    read_concept_hashes,
-    read_refs_by_instance,
+    XBRL_UNITS_SPEC,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_dimensions import (
     expected_dimension_count,

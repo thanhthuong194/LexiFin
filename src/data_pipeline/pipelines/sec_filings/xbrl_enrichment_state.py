@@ -14,7 +14,9 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_instance_loading import (
 from src.data_pipeline.quality.sec_filings.xbrl_core import instance_problem
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import GroupSummary
-from src.data_pipeline.storage.sec_filings.documents import read_document_content
+from src.data_pipeline.storage.sec_filings.readers import (
+    read_document_content,
+)
 from src.data_pipeline.transforms.sec_filings.xbrl_sources import (
     INLINE_XBRL,
     LINK,

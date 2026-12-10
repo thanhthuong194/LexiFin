@@ -30,12 +30,12 @@ from src.data_pipeline.storage.iceberg import (
     read_groups_in,
     summarize_groups,
 )
-from src.data_pipeline.storage.sec_filings.documents import (
-    DOCUMENTS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.filings import (
-    FILINGS_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
     read_filings,
+)
+from src.data_pipeline.storage.sec_filings.tables import (
+    DOCUMENTS_SPEC,
+    FILINGS_SPEC,
 )
 from src.data_pipeline.transforms.sec_filings.documents import (
     build_document_records,

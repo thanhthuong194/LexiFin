@@ -46,20 +46,16 @@ from src.data_pipeline.storage.iceberg import (
     read_groups_in,
     summarize_groups,
 )
-from src.data_pipeline.storage.sec_filings.content_blocks import (
-    CONTENT_BLOCKS_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
+    read_narrative_documents,
 )
-from src.data_pipeline.storage.sec_filings.document_table_cells import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_SPEC,
     DOCUMENT_TABLE_CELLS_SPEC,
     DOCUMENT_TABLE_CELLS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.document_tables import (
     DOCUMENT_TABLES_SPEC,
     DOCUMENT_TABLES_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.documents import (
     DOCUMENTS_SPEC,
-    read_narrative_documents,
 )
 from src.utils.logger import get_logger
 from src.utils.timer import timed_operation

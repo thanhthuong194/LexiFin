@@ -38,33 +38,23 @@ from src.data_pipeline.storage.iceberg import (
     table_rules_version,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_SPEC
-from src.data_pipeline.storage.sec_filings.content_blocks import (
+from src.data_pipeline.storage.sec_filings.tables import (
     CONTENT_BLOCKS_SPEC,
     CONTENT_BLOCKS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.document_table_cells import (
     DOCUMENT_TABLE_CELLS_SPEC,
     DOCUMENT_TABLE_CELLS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.document_tables import (
     DOCUMENT_TABLES_SPEC,
     DOCUMENT_TABLES_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_SPEC
-from src.data_pipeline.storage.sec_filings.exhibits import EXHIBITS_SPEC
-from src.data_pipeline.storage.sec_filings.filing_entities import FILING_ENTITIES_SPEC
-from src.data_pipeline.storage.sec_filings.filings import FILINGS_SPEC
-from src.data_pipeline.storage.sec_filings.sections import (
+    DOCUMENTS_SPEC,
+    EXHIBITS_SPEC,
+    FILING_ENTITIES_SPEC,
+    FILINGS_SPEC,
     SECTIONS_SPEC,
     SECTIONS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
-    XBRL_CONTEXTS_SPEC,
-    XBRL_INSTANCES_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_facts import (
     XBRL_CONCEPTS_SPEC,
+    XBRL_CONTEXTS_SPEC,
     XBRL_FACTS_SPEC,
+    XBRL_INSTANCES_SPEC,
 )
 from src.data_pipeline.transforms.native_rag.blocks import SourceBlock, SourceSection
 from src.data_pipeline.transforms.native_rag.context import (

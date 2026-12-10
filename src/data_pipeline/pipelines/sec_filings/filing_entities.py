@@ -20,13 +20,13 @@ from src.data_pipeline.storage.iceberg import (
     group_difference,
     open_silver_catalog,
 )
-from src.data_pipeline.storage.sec_filings.filing_entities import (
-    FILING_ENTITIES_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
     read_filing_entity_groups,
-)
-from src.data_pipeline.storage.sec_filings.filings import (
-    FILINGS_SPEC,
     read_filings,
+)
+from src.data_pipeline.storage.sec_filings.tables import (
+    FILING_ENTITIES_SPEC,
+    FILINGS_SPEC,
 )
 from src.data_pipeline.transforms.sec_filings.filing_entities import (
     build_filing_entity_records,

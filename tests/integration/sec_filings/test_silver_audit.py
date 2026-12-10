@@ -31,8 +31,10 @@ from src.data_pipeline.quality.sec_filings.silver_model import SILVER_TABLES
 from src.data_pipeline.storage.iceberg import (
     open_silver_catalog,
 )
-from src.data_pipeline.storage.sec_filings.document_links import DOCUMENT_LINKS_SPEC
-from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_SPEC
+from src.data_pipeline.storage.sec_filings.tables import (
+    DOCUMENT_LINKS_SPEC,
+    DOCUMENTS_SPEC,
+)
 from tests.conftest import PRESS_RELEASE, SLIDES, STATEMENT_ROLE
 
 pytestmark = pytest.mark.integration

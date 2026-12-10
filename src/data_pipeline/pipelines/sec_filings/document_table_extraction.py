@@ -15,7 +15,9 @@ from src.data_pipeline.quality.sec_filings.document_tables import (
     table_blocks_sync_problem,
 )
 from src.data_pipeline.storage.bronze import SecBronze
-from src.data_pipeline.storage.sec_filings.documents import read_document_content
+from src.data_pipeline.storage.sec_filings.readers import (
+    read_document_content,
+)
 from src.data_pipeline.transforms.sec_filings.document_tables import (
     build_document_tables,
 )

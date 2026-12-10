@@ -11,7 +11,9 @@ from pydantic import ValidationError
 from src.data_pipeline.contracts.sec_filings.document_links import DocumentLinkRecord
 from src.data_pipeline.contracts.sec_filings.documents import DocumentRecord
 from src.data_pipeline.storage.bronze import SecBronze
-from src.data_pipeline.storage.sec_filings.documents import read_document_content
+from src.data_pipeline.storage.sec_filings.readers import (
+    read_document_content,
+)
 from src.data_pipeline.transforms.sec_filings.document_links import (
     build_document_links,
     extract_links,

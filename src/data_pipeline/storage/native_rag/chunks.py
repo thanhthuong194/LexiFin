@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from src.data_pipeline.contracts.native_rag.chunks import CHUNKS_ARROW_SCHEMA
 from src.data_pipeline.storage.iceberg import SilverTableSpec
-from src.data_pipeline.storage.sec_filings.filings import FILING_YEAR_PARTITION
+from src.data_pipeline.storage.sec_filings.tables import (
+    FILING_YEAR_PARTITION,
+)
 
 CHUNKS_TABLE = "native_rag.chunks"
 

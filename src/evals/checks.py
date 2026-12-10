@@ -35,7 +35,9 @@ from src.data_pipeline.storage.iceberg import (
     values_filter,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
-from src.data_pipeline.storage.sec_filings.content_blocks import CONTENT_BLOCKS_TABLE
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_TABLE,
+)
 from src.evals.numbers import (
     VALUE_MIN_DIGITS,
     dates,

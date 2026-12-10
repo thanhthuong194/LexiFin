@@ -26,17 +26,13 @@ from src.data_pipeline.storage.iceberg import (
     snapshot_total,
     values_filter,
 )
-from src.data_pipeline.storage.sec_filings.filing_entities import (
+from src.data_pipeline.storage.sec_filings.tables import (
     FILING_ENTITIES_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
+    XBRL_CONCEPTS_TABLE,
     XBRL_CONTEXTS_TABLE,
+    XBRL_FACTS_TABLE,
     XBRL_INSTANCES_TABLE,
     XBRL_UNITS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_facts import (
-    XBRL_CONCEPTS_TABLE,
-    XBRL_FACTS_TABLE,
 )
 from src.evals.testset import CompanyRef, XbrlFact
 from src.rag_engine.retrieval.companies import ALIASES, normalize_name

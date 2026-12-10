@@ -35,34 +35,26 @@ from src.data_pipeline.quality.sec_filings.silver_audit import (
 )
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import SilverTableSpec
-from src.data_pipeline.storage.sec_filings.content_blocks import CONTENT_BLOCKS_SPEC
-from src.data_pipeline.storage.sec_filings.document_links import DOCUMENT_LINKS_SPEC
-from src.data_pipeline.storage.sec_filings.document_table_cells import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_SPEC,
+    DOCUMENT_LINKS_SPEC,
     DOCUMENT_TABLE_CELLS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.document_tables import DOCUMENT_TABLES_SPEC
-from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_SPEC
-from src.data_pipeline.storage.sec_filings.exhibits import EXHIBITS_SPEC
-from src.data_pipeline.storage.sec_filings.filing_entities import FILING_ENTITIES_SPEC
-from src.data_pipeline.storage.sec_filings.filings import FILINGS_SPEC
-from src.data_pipeline.storage.sec_filings.sections import SECTIONS_SPEC
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
+    DOCUMENT_TABLES_SPEC,
+    DOCUMENTS_SPEC,
+    EXHIBITS_SPEC,
+    FILING_ENTITIES_SPEC,
+    FILINGS_SPEC,
+    SECTIONS_SPEC,
+    XBRL_CONCEPTS_SPEC,
     XBRL_CONTEXTS_SPEC,
-    XBRL_INSTANCES_SPEC,
-    XBRL_UNITS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_enrichment import (
     XBRL_DIMENSIONS_SPEC,
     XBRL_FACT_FOOTNOTES_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_facts import (
-    XBRL_CONCEPTS_SPEC,
     XBRL_FACTS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_linkbases import (
+    XBRL_INSTANCES_SPEC,
     XBRL_LABELS_SPEC,
     XBRL_NETWORKS_SPEC,
     XBRL_RELATIONSHIPS_SPEC,
+    XBRL_UNITS_SPEC,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_processor import ProcessorSettings
 

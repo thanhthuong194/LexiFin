@@ -49,24 +49,22 @@ from src.data_pipeline.storage.iceberg import (
     verify_written_groups,
     verify_written_values,
 )
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
+from src.data_pipeline.storage.sec_filings.readers import (
+    RELATIONSHIP_HEAD_COLUMNS,
+    read_concept_hashes,
+    read_concept_references,
     read_filing_documents,
     read_instances_with_sources,
+    read_label_ids,
 )
-from src.data_pipeline.storage.sec_filings.xbrl_facts import (
+from src.data_pipeline.storage.sec_filings.tables import (
     XBRL_CONCEPTS_SPEC,
-    read_concept_hashes,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_linkbases import (
-    RELATIONSHIP_HEAD_COLUMNS,
     XBRL_LABELS_SPEC,
     XBRL_LABELS_TABLE,
     XBRL_NETWORKS_SPEC,
     XBRL_NETWORKS_TABLE,
     XBRL_RELATIONSHIPS_SPEC,
     XBRL_RELATIONSHIPS_TABLE,
-    read_concept_references,
-    read_label_ids,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_processor import ProcessorSettings
 from src.utils.logger import get_logger

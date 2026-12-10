@@ -21,7 +21,9 @@ from src.data_pipeline.quality.sec_filings.silver_audit_report import (
 )
 from src.data_pipeline.quality.sec_filings.silver_model import AUDITED_TABLES
 from src.data_pipeline.storage.iceberg import snapshot_total
-from src.data_pipeline.storage.sec_filings.xbrl_core import XBRL_INSTANCES_TABLE
+from src.data_pipeline.storage.sec_filings.tables import (
+    XBRL_INSTANCES_TABLE,
+)
 
 # The Arrow types a record field's Python type may be stored as.
 _ARROW_TYPES: dict[object, Callable[[pa.DataType], bool]] = {

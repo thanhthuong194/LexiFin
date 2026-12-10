@@ -34,8 +34,10 @@ from src.data_pipeline.storage.iceberg import (
     year_filter,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_SPEC, CHUNKS_TABLE
-from src.data_pipeline.storage.sec_filings.content_blocks import CONTENT_BLOCKS_TABLE
-from src.data_pipeline.storage.sec_filings.sections import SECTIONS_TABLE
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_TABLE,
+    SECTIONS_TABLE,
+)
 from src.data_pipeline.transforms.native_rag.document_chunks import ChunkParams
 from src.data_pipeline.transforms.native_rag.tokenizer import TokenCounter
 from src.utils.logger import get_logger

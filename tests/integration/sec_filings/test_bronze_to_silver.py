@@ -67,10 +67,12 @@ from src.data_pipeline.pipelines.sec_filings.bronze_to_silver import (
 from src.data_pipeline.storage import iceberg
 from src.data_pipeline.storage.bronze import sha256_file
 from src.data_pipeline.storage.iceberg import append_rows, open_silver_catalog
-from src.data_pipeline.storage.sec_filings.filing_entities import (
+from src.data_pipeline.storage.sec_filings.readers import (
     read_filing_entity_groups,
 )
-from src.data_pipeline.storage.sec_filings.xbrl_core import XBRL_CORE_SPECS
+from src.data_pipeline.storage.sec_filings.tables import (
+    XBRL_CORE_SPECS,
+)
 from src.data_pipeline.transforms.sec_filings.xbrl_model_reader import (
     XbrlProcessorError,
 )

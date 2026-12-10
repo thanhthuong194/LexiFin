@@ -12,20 +12,18 @@ import pyarrow.compute as pc
 from pyiceberg.catalog import Catalog
 
 from src.data_pipeline.storage.iceberg import scan_batches
-from src.data_pipeline.storage.sec_filings.documents import (
-    DOCUMENTS_TABLE,
+from src.data_pipeline.storage.sec_filings.readers import (
     is_narrative_document,
 )
-from src.data_pipeline.storage.sec_filings.exhibits import EXHIBITS_TABLE
-from src.data_pipeline.storage.sec_filings.filing_entities import FILING_ENTITIES_TABLE
-from src.data_pipeline.storage.sec_filings.filings import FILINGS_TABLE
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
-    XBRL_CONTEXTS_TABLE,
-    XBRL_INSTANCES_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_facts import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    DOCUMENTS_TABLE,
+    EXHIBITS_TABLE,
+    FILING_ENTITIES_TABLE,
+    FILINGS_TABLE,
     XBRL_CONCEPTS_TABLE,
+    XBRL_CONTEXTS_TABLE,
     XBRL_FACTS_TABLE,
+    XBRL_INSTANCES_TABLE,
 )
 
 DEI_CONCEPTS = (

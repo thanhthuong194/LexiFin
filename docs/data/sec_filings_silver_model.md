@@ -1,6 +1,6 @@
 # SEC Silver data model (`sec_filings`)
 
-This describes the Silver model **as the code writes it**: 19 Iceberg tables in namespace `sec_filings`, built from SEC Bronze by `scripts/sec_filings/build_silver.py`. The source of truth is the catalog and the code: schemas in `src/data_pipeline/contracts/sec_filings/`, table specs (identifier, schema, partition) in the `*_SPEC` constants of `src/data_pipeline/storage/sec_filings/`, stage order in `SILVER_STAGES` (`pipelines/sec_filings/silver_stages.py`), audited tables/keys/FKs in `quality/sec_filings/silver_model.py`, the audit in `quality/sec_filings/silver_audit.py`.
+This describes the Silver model **as the code writes it**: 19 Iceberg tables in namespace `sec_filings`, built from SEC Bronze by `scripts/sec_filings/build_silver.py`. The source of truth is the catalog and the code: schemas in `src/data_pipeline/contracts/sec_filings/`, table specs (identifier, schema, partition, rules version) in `src/data_pipeline/storage/sec_filings/tables.py`, stage order in `SILVER_STAGES` (`pipelines/sec_filings/silver_stages.py`), audited tables/keys/FKs in `quality/sec_filings/silver_model.py`, the audit in `quality/sec_filings/silver_audit.py`.
 
 "Rows" are from `data/` (343 filings, 5 companies), measured 2026-10-07; each table has exactly one snapshot, except `sections`, `content_blocks`, `document_tables` and `document_table_cells` (2026-11-03: a second snapshot adds the EX-99 exhibits).
 

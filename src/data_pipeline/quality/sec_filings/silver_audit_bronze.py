@@ -13,7 +13,9 @@ from src.data_pipeline.storage.bronze import (
     sha256_bytes,
     sha256_file,
 )
-from src.data_pipeline.storage.sec_filings.filings import FILINGS_TABLE
+from src.data_pipeline.storage.sec_filings.tables import (
+    FILINGS_TABLE,
+)
 from src.data_pipeline.transforms.sec_filings.documents import check_document_offsets
 from src.data_pipeline.transforms.sec_filings.filing_entities import (
     check_entity_offsets,

@@ -18,10 +18,8 @@ from src.data_pipeline.storage.iceberg import (
     filing_dates_filter,
     read_rows_in,
 )
-from src.data_pipeline.storage.sec_filings.content_blocks import (
+from src.data_pipeline.storage.sec_filings.tables import (
     CONTENT_BLOCKS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.document_table_cells import (
     DOCUMENT_TABLE_CELLS_SPEC,
 )
 from src.utils.logger import get_logger

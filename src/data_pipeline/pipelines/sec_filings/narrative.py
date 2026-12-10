@@ -38,16 +38,14 @@ from src.data_pipeline.storage.iceberg import (
     read_groups_in,
     summarize_groups,
 )
-from src.data_pipeline.storage.sec_filings.content_blocks import (
-    CONTENT_BLOCKS_SPEC,
-    CONTENT_BLOCKS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.documents import (
-    DOCUMENTS_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
     read_document_content,
     read_narrative_documents,
 )
-from src.data_pipeline.storage.sec_filings.sections import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_SPEC,
+    CONTENT_BLOCKS_TABLE,
+    DOCUMENTS_SPEC,
     SECTIONS_SPEC,
     SECTIONS_TABLE,
 )

@@ -30,41 +30,32 @@ from src.data_pipeline.quality.sec_filings.silver_model import (
 from src.data_pipeline.quality.sec_filings.xbrl_linkbases import (
     RELATIONSHIP_ATTRIBUTE_LINKBASES,
 )
-from src.data_pipeline.storage.sec_filings.content_blocks import CONTENT_BLOCKS_TABLE
-from src.data_pipeline.storage.sec_filings.document_links import DOCUMENT_LINKS_TABLE
-from src.data_pipeline.storage.sec_filings.document_table_cells import (
-    DOCUMENT_TABLE_CELLS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.document_tables import DOCUMENT_TABLES_TABLE
-from src.data_pipeline.storage.sec_filings.documents import (
-    DOCUMENTS_SPEC,
-    DOCUMENTS_TABLE,
+from src.data_pipeline.storage.sec_filings.readers import (
     NARRATIVE_DOCUMENT_SQL,
 )
-from src.data_pipeline.storage.sec_filings.exhibits import EXHIBITS_TABLE
-from src.data_pipeline.storage.sec_filings.filing_entities import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_TABLE,
+    DOCUMENT_LINKS_TABLE,
+    DOCUMENT_TABLE_CELLS_TABLE,
+    DOCUMENT_TABLES_TABLE,
+    DOCUMENTS_SPEC,
+    DOCUMENTS_TABLE,
+    EXHIBITS_TABLE,
     FILING_ENTITIES_SPEC,
     FILING_ENTITIES_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.filings import FILINGS_SPEC, FILINGS_TABLE
-from src.data_pipeline.storage.sec_filings.sections import SECTIONS_TABLE
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
+    FILINGS_SPEC,
+    FILINGS_TABLE,
+    SECTIONS_TABLE,
+    XBRL_CONCEPTS_TABLE,
     XBRL_CONTEXTS_TABLE,
-    XBRL_INSTANCES_TABLE,
-    XBRL_UNITS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_enrichment import (
     XBRL_DIMENSIONS_TABLE,
     XBRL_FACT_FOOTNOTES_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_facts import (
-    XBRL_CONCEPTS_TABLE,
     XBRL_FACTS_TABLE,
-)
-from src.data_pipeline.storage.sec_filings.xbrl_linkbases import (
+    XBRL_INSTANCES_TABLE,
     XBRL_LABELS_TABLE,
     XBRL_NETWORKS_TABLE,
     XBRL_RELATIONSHIPS_TABLE,
+    XBRL_UNITS_TABLE,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_dimensions import (
     expected_dimension_count,

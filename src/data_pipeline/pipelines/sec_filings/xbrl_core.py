@@ -39,17 +39,17 @@ from src.data_pipeline.storage.iceberg import (
     read_groups_in,
     verify_written_values,
 )
-from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_SPEC
-from src.data_pipeline.storage.sec_filings.filings import (
-    FILINGS_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
     read_filings,
+    read_instance_groups,
 )
-from src.data_pipeline.storage.sec_filings.xbrl_core import (
+from src.data_pipeline.storage.sec_filings.tables import (
+    DOCUMENTS_SPEC,
+    FILINGS_SPEC,
     XBRL_CONTEXTS_TABLE,
     XBRL_CORE_SPECS,
     XBRL_INSTANCES_TABLE,
     XBRL_UNITS_TABLE,
-    read_instance_groups,
 )
 from src.utils.logger import get_logger
 from src.utils.timer import timed_operation

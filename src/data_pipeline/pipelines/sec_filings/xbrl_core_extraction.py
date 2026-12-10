@@ -13,7 +13,9 @@ from src.data_pipeline.contracts.sec_filings.xbrl_core import (
     XbrlUnitRecord,
 )
 from src.data_pipeline.storage.bronze import SecBronze
-from src.data_pipeline.storage.sec_filings.documents import read_document_content
+from src.data_pipeline.storage.sec_filings.readers import (
+    read_document_content,
+)
 from src.data_pipeline.transforms.sec_filings.xbrl_core import (
     LogicalInstance,
     SourceDocument,

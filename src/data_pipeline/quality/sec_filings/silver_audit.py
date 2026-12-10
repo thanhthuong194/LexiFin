@@ -55,8 +55,10 @@ from src.data_pipeline.storage.iceberg import (
     snapshot_total,
     table_location,
 )
-from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_TABLE
-from src.data_pipeline.storage.sec_filings.filings import FILINGS_TABLE
+from src.data_pipeline.storage.sec_filings.tables import (
+    DOCUMENTS_TABLE,
+    FILINGS_TABLE,
+)
 from src.utils.logger import get_logger, log_context
 from src.utils.timer import timed_operation
 

@@ -21,7 +21,7 @@ from src.data_pipeline.quality.sec_filings.narrative import (
     sections_problem,
 )
 from src.data_pipeline.storage.bronze import SecBronze
-from src.data_pipeline.storage.sec_filings.documents import (
+from src.data_pipeline.storage.sec_filings.readers import (
     is_narrative_document,
     read_document_content,
 )

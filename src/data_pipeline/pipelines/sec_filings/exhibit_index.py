@@ -27,26 +27,18 @@ from src.data_pipeline.storage.iceberg import (
     read_rows_in,
     verify_written_groups,
 )
-from src.data_pipeline.storage.sec_filings.content_blocks import (
-    CONTENT_BLOCKS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.document_links import (
-    DOCUMENT_LINKS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.document_table_cells import (
-    DOCUMENT_TABLE_CELLS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.document_tables import (
-    DOCUMENT_TABLES_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.exhibits import (
-    EXHIBITS_SPEC,
-)
-from src.data_pipeline.storage.sec_filings.filings import (
-    FILINGS_SPEC,
+from src.data_pipeline.storage.sec_filings.readers import (
     read_filings,
 )
-from src.data_pipeline.storage.sec_filings.sections import SECTIONS_SPEC
+from src.data_pipeline.storage.sec_filings.tables import (
+    CONTENT_BLOCKS_SPEC,
+    DOCUMENT_LINKS_SPEC,
+    DOCUMENT_TABLE_CELLS_SPEC,
+    DOCUMENT_TABLES_SPEC,
+    EXHIBITS_SPEC,
+    FILINGS_SPEC,
+    SECTIONS_SPEC,
+)
 from src.data_pipeline.transforms.sec_filings.exhibits import (
     CellLink,
     ExhibitEntry,

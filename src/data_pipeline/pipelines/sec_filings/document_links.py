@@ -32,10 +32,10 @@ from src.data_pipeline.storage.iceberg import (
     read_groups_in,
     summarize_groups,
 )
-from src.data_pipeline.storage.sec_filings.document_links import (
+from src.data_pipeline.storage.sec_filings.tables import (
     DOCUMENT_LINKS_SPEC,
+    DOCUMENTS_SPEC,
 )
-from src.data_pipeline.storage.sec_filings.documents import DOCUMENTS_SPEC
 from src.utils.logger import get_logger
 from src.utils.timer import timed_operation
 

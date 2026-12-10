@@ -27,7 +27,9 @@ from src.data_pipeline.storage.iceberg import (
     open_silver_catalog,
     table_rules_version,
 )
-from src.data_pipeline.storage.sec_filings.xbrl_facts import XBRL_FACTS_SPEC
+from src.data_pipeline.storage.sec_filings.tables import (
+    XBRL_FACTS_SPEC,
+)
 from tests.conftest import PRESS_RELEASE, SLIDES
 
 pytestmark = pytest.mark.integration
