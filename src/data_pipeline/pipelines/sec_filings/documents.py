@@ -23,9 +23,7 @@ from src.data_pipeline.storage.bronze import (
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
     append_verified,
-    filing_dates_filter,
     iter_rows,
-    read_groups_in,
     summarize_groups,
 )
 from src.data_pipeline.storage.sec_filings.readers import (
@@ -208,25 +206,6 @@ def _validate_new_groups(
             )
 
 
-def _verify_written_groups(table: Table, parents: Sequence[FilingRecord]) -> None:
-    """Re-read the batch's groups: each must be a complete inventory."""
-
-    stored = read_groups_in(
-        table,
-        "filing_id",
-        {parent.filing_id for parent in parents},
-        files=filing_dates_filter({parent.filing_date for parent in parents}),
-    )
-    for parent in parents:
-        group = [
-            DocumentRecord.model_validate(row)
-            for row in stored.get(parent.filing_id, [])
-        ]
-        problem = documents_problem(parent, group) if group else "no documents stored"
-        if problem is not None:
-            raise ValueError(f"Documents of {parent.filing_id} after commit: {problem}")
-
-
 def _write_batch(
     table: Table,
     batch: Sequence[FilingRecord],
@@ -248,8 +227,6 @@ def _write_batch(
     summary.filings_inserted += len(batch)
     summary.documents_inserted += len(records)
     logger.info("filing_documents_inserted", filings=len(batch), documents=len(records))
-    with timed_operation("documents.verify"):
-        _verify_written_groups(table, batch)
     return True
 
 

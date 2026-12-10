@@ -275,15 +275,6 @@ def read_fact_hashes(
     return dict(hashes)
 
 
-# Columns that identify a relationship row and its place in its network.
-RELATIONSHIP_HEAD_COLUMNS = (
-    "relationship_id",
-    "relationship_ordinal",
-    "network_relationship_count",
-    "relationship_hash",
-)
-
-
 def read_label_ids(table: Table) -> set[str]:
     """IDs of the stored labels."""
 

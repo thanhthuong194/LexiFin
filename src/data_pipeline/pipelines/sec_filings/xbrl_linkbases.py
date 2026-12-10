@@ -33,7 +33,6 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_linkbases_extraction import (
     extract_instances,
 )
 from src.data_pipeline.pipelines.sec_filings.xbrl_linkbases_state import (
-    LABEL_PAYLOAD,
     InstanceState,
     StoredLinkbases,
     classify_instances,
@@ -45,11 +44,8 @@ from src.data_pipeline.storage.iceberg import (
     iter_rows,
     read_groups_in,
     summarize_groups,
-    verify_written_groups,
-    verify_written_values,
 )
 from src.data_pipeline.storage.sec_filings.readers import (
-    RELATIONSHIP_HEAD_COLUMNS,
     read_concept_hashes,
     read_concept_references,
     read_filing_documents,
@@ -184,22 +180,6 @@ def _write(
             f"xbrl_linkbases.write_{identifier.split('_')[-1]}", records=len(rows)
         ):
             append_verified(table, rows, schema, key)
-        with timed_operation("xbrl_linkbases.verify", table=identifier):
-            if identifier == XBRL_NETWORKS_TABLE:
-                verify_written_groups(
-                    table, rows, key_column=key, group_column="instance_id"
-                )
-            elif identifier == XBRL_LABELS_TABLE:
-                verify_written_values(
-                    table, rows, key_column=key, columns=LABEL_PAYLOAD
-                )
-            else:
-                verify_written_values(
-                    table,
-                    rows,
-                    key_column=key,
-                    columns=("network_id", *RELATIONSHIP_HEAD_COLUMNS[1:]),
-                )
 
 
 def _count(

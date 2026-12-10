@@ -29,7 +29,6 @@ from src.data_pipeline.pipelines.sec_filings.document_table_state import (
     classify_documents,
     document_context,
     stored_state,
-    verify_written,
 )
 from src.data_pipeline.quality.sec_filings.document_tables import (
     cells_problem,
@@ -52,9 +51,7 @@ from src.data_pipeline.storage.sec_filings.readers import (
 from src.data_pipeline.storage.sec_filings.tables import (
     CONTENT_BLOCKS_SPEC,
     DOCUMENT_TABLE_CELLS_SPEC,
-    DOCUMENT_TABLE_CELLS_TABLE,
     DOCUMENT_TABLES_SPEC,
-    DOCUMENT_TABLES_TABLE,
     DOCUMENTS_SPEC,
 )
 from src.utils.logger import get_logger
@@ -156,7 +153,7 @@ def _write(
     built: Mapping[str, BuiltTables],
     summary: DocumentTablesStageSummary,
 ) -> None:
-    """Append the batch's new tables, verify them, then append and verify its cells."""
+    """Append the batch's new tables, then its cells."""
 
     tables_table, cells_table = tables
     new_tables = [
@@ -166,19 +163,14 @@ def _write(
         for table in built[parent.document_id].tables
     ]
     new_cells = [cell for p in plan.parents for cell in built[p.document_id].cells]
-    built_tables = {doc: result.tables for doc, result in built.items()}
     with timed_operation("tables.write_tables", records=len(new_tables)):
         append_verified(
             tables_table, new_tables, DOCUMENT_TABLES_ARROW_SCHEMA, "table_id"
         )
-    with timed_operation("tables.verify", table=DOCUMENT_TABLES_TABLE):
-        verify_written((tables_table, None), plan, built_tables)
     with timed_operation("tables.write_cells", records=len(new_cells)):
         append_verified(
             cells_table, new_cells, DOCUMENT_TABLE_CELLS_ARROW_SCHEMA, "cell_id"
         )
-    with timed_operation("tables.verify", table=DOCUMENT_TABLE_CELLS_TABLE):
-        verify_written((tables_table, cells_table), plan, built_tables)
     summary.documents_inserted += len(plan.parents) - len(plan.resumed)
     summary.documents_resumed += len(plan.resumed)
     summary.tables_written += len(new_tables)

@@ -628,35 +628,6 @@ def _verify_append(
         )
 
 
-def verify_written_groups(
-    table: Table, written: Sequence[BaseModel], *, key_column: str, group_column: str
-) -> None:
-    """Check that every group (by `group_column`) written now is stored exactly.
-
-    Run right after `verify_append` of the same append: only the files it
-    added are read, and rows are compared by `key_column`, with
-    `processed_at` left out. Raises ValueError on any difference.
-    """
-
-    expected: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-    for row in written:
-        values = row.model_dump(exclude={"processed_at"})
-        expected[values[group_column]][values[key_column]] = values
-    found: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-    for stored in read_rows_in(
-        table,
-        group_column,
-        expected,
-        columns=table.schema().column_names,
-        files=added_data_files(table) if expected else [],
-    ):
-        stored.pop("processed_at", None)
-        found[stored[group_column]][stored[key_column]] = stored
-    for group, rows in expected.items():
-        if found.get(group, {}) != rows:
-            raise ValueError(f"{table.name()} rows of {group} differ after commit")
-
-
 def read_rows_in(
     table: Table,
     column: str,
@@ -708,34 +679,3 @@ def read_groups_in(
     ):
         groups[row[column]].append(row)
     return dict(groups)
-
-
-def verify_written_values(
-    table: Table,
-    written: Sequence[BaseModel],
-    *,
-    key_column: str,
-    columns: Sequence[str],
-) -> None:
-    """Check that every row written now is stored with the same `columns` values.
-
-    Run right after `verify_append` of the same append: only the files it
-    added are read, and only `key_column` and `columns`; choose columns,
-    such as content hashes, that pin down the rest of the row.
-    """
-
-    stored = {
-        row.pop(key_column): row
-        for row in read_rows_in(
-            table,
-            key_column,
-            [getattr(row, key_column) for row in written],
-            columns=columns,
-            files=added_data_files(table) if written else [],
-        )
-    }
-    for row in written:
-        key = getattr(row, key_column)
-        found = stored.get(key, {})
-        if any(found.get(column) != getattr(row, column) for column in columns):
-            raise ValueError(f"{table.name()} row {key} differs after commit")

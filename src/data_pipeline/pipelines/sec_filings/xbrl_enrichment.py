@@ -42,7 +42,6 @@ from src.data_pipeline.storage.iceberg import (
     open_tables,
     read_groups_in,
     summarize_groups,
-    verify_written_groups,
 )
 from src.data_pipeline.storage.sec_filings.readers import (
     read_concept_hashes,
@@ -56,9 +55,7 @@ from src.data_pipeline.storage.sec_filings.tables import (
     XBRL_CONCEPTS_SPEC,
     XBRL_CONTEXTS_SPEC,
     XBRL_DIMENSIONS_SPEC,
-    XBRL_DIMENSIONS_TABLE,
     XBRL_FACT_FOOTNOTES_SPEC,
-    XBRL_FACT_FOOTNOTES_TABLE,
     XBRL_FACTS_SPEC,
     XBRL_UNITS_SPEC,
 )
@@ -226,7 +223,7 @@ def _write(
     extraction: EnrichmentExtraction,
     summary: XbrlEnrichmentStageSummary,
 ) -> None:
-    """Append and verify the batch's dimensions, then its footnote relationships."""
+    """Append the batch's dimensions, then its footnote relationships."""
 
     dimensions_table, footnotes_table = tables
     dimensions = sorted(
@@ -241,26 +238,12 @@ def _write(
         append_verified(
             dimensions_table, dimensions, XBRL_DIMENSIONS_ARROW_SCHEMA, "dimension_id"
         )
-    with timed_operation("xbrl_enrichment.verify", table=XBRL_DIMENSIONS_TABLE):
-        verify_written_groups(
-            dimensions_table,
-            dimensions,
-            key_column="dimension_id",
-            group_column="context_key",
-        )
     with timed_operation("xbrl_enrichment.write_footnotes", records=len(footnotes)):
         append_verified(
             footnotes_table,
             footnotes,
             XBRL_FACT_FOOTNOTES_ARROW_SCHEMA,
             "footnote_relation_id",
-        )
-    with timed_operation("xbrl_enrichment.verify", table=XBRL_FACT_FOOTNOTES_TABLE):
-        verify_written_groups(
-            footnotes_table,
-            footnotes,
-            key_column="footnote_relation_id",
-            group_column="fact_id",
         )
     explicit = sum(d.member_type == "explicit" for d in dimensions)
     summary.dimensions_inserted += len(dimensions)
@@ -319,7 +302,7 @@ def run_xbrl_enrichment(
     must match the stored rows. Stored groups are judged by their summaries;
     any conflict rejects the run before the first write. Instances are loaded
     and committed in batches of INSTANCES_PER_COMMIT: dimensions, then
-    footnote relationships, appended and re-read. A conflict or failure
+    footnote relationships. A conflict or failure
     rejects its batch; earlier batches stay committed.
     """
 

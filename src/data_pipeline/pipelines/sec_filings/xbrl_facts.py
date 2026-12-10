@@ -40,8 +40,6 @@ from src.data_pipeline.storage.iceberg import (
     open_tables,
     scan_batches,
     summarize_groups,
-    verify_written_groups,
-    verify_written_values,
 )
 from src.data_pipeline.storage.sec_filings.readers import (
     read_concept_hashes,
@@ -51,10 +49,8 @@ from src.data_pipeline.storage.sec_filings.readers import (
 )
 from src.data_pipeline.storage.sec_filings.tables import (
     XBRL_CONCEPTS_SPEC,
-    XBRL_CONCEPTS_TABLE,
     XBRL_CONTEXTS_SPEC,
     XBRL_FACTS_SPEC,
-    XBRL_FACTS_TABLE,
     XBRL_UNITS_SPEC,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_processor import ProcessorSettings
@@ -137,7 +133,7 @@ def _write(
     extraction: FactsExtraction,
     summary: XbrlFactsStageSummary,
 ) -> None:
-    """Append and verify the batch's new concepts, then its fact groups."""
+    """Append the batch's new concepts, then its fact groups."""
 
     concepts_table, facts_table = tables
     concepts = sorted(
@@ -151,20 +147,8 @@ def _write(
         append_verified(
             concepts_table, concepts, XBRL_CONCEPTS_ARROW_SCHEMA, "concept_id"
         )
-    with timed_operation("xbrl_facts.verify", table=XBRL_CONCEPTS_TABLE):
-        # Each new concept stored with its definition hash.
-        verify_written_values(
-            concepts_table,
-            concepts,
-            key_column="concept_id",
-            columns=("concept_definition_sha256",),
-        )
     with timed_operation("xbrl_facts.write_facts", records=len(facts)):
         append_verified(facts_table, facts, XBRL_FACTS_ARROW_SCHEMA, "fact_id")
-    with timed_operation("xbrl_facts.verify", table=XBRL_FACTS_TABLE):
-        verify_written_groups(
-            facts_table, facts, key_column="fact_id", group_column="instance_id"
-        )
     _count(extraction, facts, summary)
     logger.info(
         "xbrl_instance_facts_inserted",

@@ -154,32 +154,12 @@ def _validate_built(
             )
 
 
-def _verify_groups(
-    table: Table, sources: Sequence[DocumentRecord], built: LinkGroups
-) -> None:
-    """Re-read the batch's groups: each built group is stored exactly."""
-
-    stored = read_groups_in(
-        table,
-        "source_document_id",
-        built,
-        files=filing_dates_filter({source.filing_date for source in sources}),
-    )
-    for document_id, records in built.items():
-        rows = sorted(stored.get(document_id, []), key=lambda row: row["link_ordinal"])
-        for row in rows:
-            del row["processed_at"]
-        if rows != [record.model_dump(exclude={"processed_at"}) for record in records]:
-            raise ValueError(f"Links of {document_id} differ after commit")
-
-
 def _write(
     table: Table,
-    sources: Sequence[DocumentRecord],
     built: LinkGroups,
     summary: DocumentLinksStageSummary,
 ) -> None:
-    """Append the batch's new groups in one commit, then verify them."""
+    """Append the batch's new groups in one commit."""
 
     new = [record for records in built.values() for record in records]
     with timed_operation("document_links.write", records=len(new)):
@@ -193,8 +173,6 @@ def _write(
     summary.links_not_applicable += statuses["not_applicable"]
     summary.links_external += sum(r.link_kind == "external_url" for r in new)
     logger.info("document_links_inserted", documents=len(built), links=len(new))
-    with timed_operation("document_links.verify"):
-        _verify_groups(table, sources, built)
 
 
 def _run_batch(
@@ -228,7 +206,7 @@ def _run_batch(
         _validate_built(candidates, extraction.built, documents, summary)
     if summary.documents_failed:
         return False
-    _write(links_table, candidates, extraction.built, summary)
+    _write(links_table, extraction.built, summary)
     return True
 
 

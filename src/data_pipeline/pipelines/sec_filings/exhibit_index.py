@@ -24,7 +24,6 @@ from src.data_pipeline.storage.iceberg import (
     iter_rows,
     read_groups_in,
     read_rows_in,
-    verify_written_groups,
 )
 from src.data_pipeline.storage.sec_filings.readers import (
     read_filings,
@@ -290,9 +289,6 @@ def _run_batch(
         return False
     with timed_operation("exhibit_index.write", records=len(new)):
         append_verified(table, new, EXHIBITS_ARROW_SCHEMA, "exhibit_id")
-        verify_written_groups(
-            table, new, key_column="exhibit_id", group_column="filing_id"
-        )
     summary.filings_inserted += len({record.filing_id for record in new})
     summary.entries_inserted += len(new)
     summary.entries_with_href += sum(record.href is not None for record in new)

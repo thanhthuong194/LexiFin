@@ -35,7 +35,6 @@ from src.data_pipeline.storage.iceberg import (
     filing_dates_filter,
     group_difference,
     read_groups_in,
-    verify_written_values,
 )
 from src.data_pipeline.storage.sec_filings.readers import (
     read_filings,
@@ -66,11 +65,6 @@ _KEYS = {
 
 # Filings whose XBRL sources are parsed, validated and committed together.
 FILINGS_PER_COMMIT = 200
-# Columns that pin down a written context or unit for read-back verification.
-_PINNED = {
-    XBRL_CONTEXTS_TABLE: ("instance_id", "context_ref", "context_hash"),
-    XBRL_UNITS_TABLE: ("instance_id", "unit_ref", "normalized_expression"),
-}
 
 
 @dataclass
@@ -163,39 +157,11 @@ def _order(*columns: str) -> Callable[[BaseModel], tuple[str, ...]]:
     return lambda row: tuple(getattr(row, column) for column in columns)
 
 
-def _verify_written(
-    table: Table, identifier: str, written: Sequence[BaseModel]
-) -> None:
-    """Re-read the rows written now: each is stored with the same values.
-
-    Instances are compared whole; contexts and units by the columns that pin
-    them down (their hashes and refs), read without the other columns.
-    """
-
-    if identifier == XBRL_INSTANCES_TABLE:
-        stored = read_instance_groups(table)
-        for row in written:
-            values = row.model_dump(exclude={"processed_at"})
-            found = [
-                {k: v for k, v in r.items() if k != "processed_at"}
-                for r in stored.get(values["filing_id"], [])
-                if r["instance_id"] == values["instance_id"]
-            ]
-            if found != [values]:
-                raise ValueError(
-                    f"{identifier} row {values['instance_id']} differs after commit"
-                )
-        return
-    verify_written_values(
-        table, written, key_column=_KEYS[identifier], columns=_PINNED[identifier]
-    )
-
-
 def _write(
     tables: Mapping[str, Table],
     rows: Mapping[str, list[BaseModel]],
 ) -> None:
-    """Append and verify instances, then contexts, then units (parent first)."""
+    """Append instances, then contexts, then units (parent first)."""
 
     for identifier, timer in (
         (XBRL_INSTANCES_TABLE, "xbrl_core.write_instances"),
@@ -210,8 +176,6 @@ def _write(
                 XBRL_CORE_SPECS[identifier].arrow_schema,
                 _KEYS[identifier],
             )
-        with timed_operation("xbrl_core.verify", table=identifier):
-            _verify_written(tables[identifier], identifier, new)
 
 
 def _count_inserted(

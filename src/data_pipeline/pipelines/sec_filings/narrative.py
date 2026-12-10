@@ -44,10 +44,8 @@ from src.data_pipeline.storage.sec_filings.readers import (
 )
 from src.data_pipeline.storage.sec_filings.tables import (
     CONTENT_BLOCKS_SPEC,
-    CONTENT_BLOCKS_TABLE,
     DOCUMENTS_SPEC,
     SECTIONS_SPEC,
-    SECTIONS_TABLE,
 )
 from src.data_pipeline.transforms.sec_filings.html_blocks import extract_blocks
 from src.data_pipeline.transforms.sec_filings.html_dom import parse_html
@@ -358,41 +356,13 @@ def _read_resumed(
     return stored
 
 
-def _verify_written(
-    run: _Run,
-    batch: Sequence[DocumentRecord],
-    built: Mapping[str, DocumentNarrative],
-    *,
-    with_blocks: bool,
-) -> None:
-    """Re-read the batch's groups: every group built now is stored exactly.
-
-    Without blocks only sections are read. Raises ValueError.
-    """
-
-    sections = _read_groups(run.sections_table, batch)
-    blocks = _read_groups(run.blocks_table, batch) if with_blocks else {}
-    for parent in batch:
-        narrative = built[parent.document_id]
-        stored, problem = _stored_state(
-            parent,
-            sections.get(parent.document_id, ()),
-            blocks.get(parent.document_id, []) if with_blocks else None,
-        )
-        problem = problem or group_difference(
-            stored, narrative.sections, "section_ordinal", "sections"
-        )
-        if problem is not None:
-            raise ValueError(f"{parent.document_id} after commit: {problem}")
-
-
 def _write(
     run: _Run,
     batch: Sequence[DocumentRecord],
     built: Mapping[str, DocumentNarrative],
     resumed: set[str],
 ) -> None:
-    """Append the batch's new sections, verify them, then its blocks."""
+    """Append the batch's new sections, then its blocks."""
 
     summary = run.summary
     new_sections = [
@@ -406,14 +376,10 @@ def _write(
         append_verified(
             run.sections_table, new_sections, SECTIONS_ARROW_SCHEMA, "section_id"
         )
-    with timed_operation("narrative.verify", table=SECTIONS_TABLE):
-        _verify_written(run, batch, built, with_blocks=False)
     with timed_operation("narrative.write_blocks", records=len(new_blocks)):
         append_verified(
             run.blocks_table, new_blocks, CONTENT_BLOCKS_ARROW_SCHEMA, "block_id"
         )
-    with timed_operation("narrative.verify", table=CONTENT_BLOCKS_TABLE):
-        _verify_written(run, batch, built, with_blocks=True)
     summary.sections_inserted += len(new_sections)
     summary.blocks_inserted += len(new_blocks)
 

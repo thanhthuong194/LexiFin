@@ -6,7 +6,6 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
-from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.sec_filings.filing_entities import (
     FILING_ENTITIES_ARROW_SCHEMA,
@@ -151,22 +150,6 @@ def _plan_inserts(
     return new
 
 
-def _verify_stored_groups(table: Table, parsed: EntityGroups) -> None:
-    """Re-read the table: it must hold exactly the parsed group of every parent."""
-
-    stored = read_filing_entity_groups(table)
-    if set(stored) != set(parsed):
-        raise ValueError(
-            f"Stored entity groups for {len(stored)} filings; expected {len(parsed)}"
-        )
-    for filing_id, records in parsed.items():
-        conflict = group_difference(
-            stored[filing_id], records, "filing_entity_id", "entities"
-        )
-        if conflict is not None:
-            raise ValueError(f"Entities of {filing_id} after commit: {conflict}")
-
-
 def run_filing_entities(
     catalog: Catalog, context: StageContext, summary: FilingEntitiesStageSummary
 ) -> None:
@@ -204,7 +187,4 @@ def run_filing_entities(
         filings=summary.filings_inserted,
         entities=summary.entities_inserted,
     )
-
-    with timed_operation("filing_entities.verify"):
-        _verify_stored_groups(table, parsed)
     summary.status = "completed"

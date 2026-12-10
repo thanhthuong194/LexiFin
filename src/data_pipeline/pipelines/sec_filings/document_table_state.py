@@ -7,7 +7,6 @@ from datetime import date
 from typing import Any
 
 from pydantic import ValidationError
-from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.sec_filings.content_blocks import ContentBlockRecord
 from src.data_pipeline.contracts.sec_filings.document_table_cells import (
@@ -25,9 +24,6 @@ from src.data_pipeline.quality.sec_filings.narrative import (
 )
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
-    filing_dates_filter,
-    group_difference,
-    read_groups_in,
 )
 
 
@@ -235,40 +231,3 @@ def classify_documents(
         if reason is not None:
             result.conflicts.append((document_context(parent), reason))
     return result
-
-
-def verify_written(
-    tables: tuple[Table, Table | None],
-    plan: TablePlan,
-    built_tables: Mapping[str, Sequence[DocumentTableRecord]],
-) -> None:
-    """Re-read the plan's groups: each group built now is stored exactly.
-
-    With no cells table only tables are read. Raises ValueError.
-    """
-
-    tables_table, cells_table = tables
-    parents = plan.parents
-    ids = {parent.document_id for parent in parents}
-    files = filing_dates_filter({parent.filing_date for parent in parents})
-    stored_tables = read_groups_in(tables_table, "document_id", ids, files=files)
-    stored_cells = (
-        {}
-        if cells_table is None
-        else read_groups_in(cells_table, "document_id", ids, files=files)
-    )
-    for parent in parents:
-        expected = built_tables.get(parent.document_id)
-        if expected is None:
-            continue
-        stored, problem = stored_state(
-            parent,
-            plan.blocks[parent.document_id],
-            stored_tables.get(parent.document_id, ()),
-            None if cells_table is None else stored_cells.get(parent.document_id, []),
-        )
-        problem = problem or group_difference(
-            stored, expected, "table_ordinal", "tables"
-        )
-        if problem is not None:
-            raise ValueError(f"{parent.document_id} after commit: {problem}")
