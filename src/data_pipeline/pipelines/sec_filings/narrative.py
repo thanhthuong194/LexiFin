@@ -33,6 +33,7 @@ from src.data_pipeline.storage.iceberg import (
     GroupSummary,
     append_verified,
     filing_dates_filter,
+    group_difference,
     open_silver_catalog,
     read_groups_in,
     summarize_groups,
@@ -301,24 +302,6 @@ def _build_candidates(
     return built
 
 
-def _section_difference(
-    stored: Sequence[SectionRecord], expected: Sequence[SectionRecord]
-) -> str | None:
-    """Compare sections on every field except `processed_at`."""
-
-    old = {s.section_ordinal: s.model_dump(exclude={"processed_at"}) for s in stored}
-    new = {s.section_ordinal: s.model_dump(exclude={"processed_at"}) for s in expected}
-    if old.keys() != new.keys():
-        return f"stored {len(old)} sections, but the document now yields {len(new)}"
-    for ordinal, fields in new.items():
-        changed = sorted(
-            name for name, value in fields.items() if old[ordinal][name] != value
-        )
-        if changed:
-            return f"section {ordinal} differs in {changed}"
-    return None
-
-
 def _validate_built(
     batch: Sequence[DocumentRecord],
     built: Mapping[str, DocumentNarrative],
@@ -340,8 +323,11 @@ def _validate_built(
                 "document_narrative_invalid", error=problem, **document_context(parent)
             )
         elif parent.document_id in stored_sections:
-            difference = _section_difference(
-                stored_sections[parent.document_id], narrative.sections
+            difference = group_difference(
+                stored_sections[parent.document_id],
+                narrative.sections,
+                "section_ordinal",
+                "sections",
             )
             if difference is not None:
                 _conflict(summary, difference, **document_context(parent))
@@ -397,7 +383,9 @@ def _verify_written(
             sections.get(parent.document_id, ()),
             blocks.get(parent.document_id, []) if with_blocks else None,
         )
-        problem = problem or _section_difference(stored, narrative.sections)
+        problem = problem or group_difference(
+            stored, narrative.sections, "section_ordinal", "sections"
+        )
         if problem is not None:
             raise ValueError(f"{parent.document_id} after commit: {problem}")
 

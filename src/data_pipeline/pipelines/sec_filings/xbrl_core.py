@@ -23,7 +23,6 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_core_extraction import (
 from src.data_pipeline.pipelines.sec_filings.xbrl_core_state import (
     XbrlPlan,
     classify_filings,
-    instances_difference,
 )
 from src.data_pipeline.quality.sec_filings.xbrl_core import (
     contexts_problem,
@@ -35,6 +34,7 @@ from src.data_pipeline.storage.iceberg import (
     append_verified,
     count_groups,
     filing_dates_filter,
+    group_difference,
     open_silver_catalog,
     read_groups_in,
     verify_written_values,
@@ -127,7 +127,9 @@ def _validate(
             if problem is not None:
                 break
         if problem is None and filing_id in plan.recover:
-            problem = instances_difference(plan.recover[filing_id], rows.instances)
+            problem = group_difference(
+                plan.recover[filing_id], rows.instances, "instance_id", "instances"
+            )
         if problem is not None:
             summary.filings_conflicted += 1
             logger.error("xbrl_instance_conflict", filing_id=filing_id, reason=problem)

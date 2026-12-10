@@ -17,6 +17,7 @@ from src.data_pipeline.contracts.sec_filings.filings import FilingRecord
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     append_verified,
+    group_difference,
     open_silver_catalog,
 )
 from src.data_pipeline.storage.sec_filings.filing_entities import (
@@ -111,45 +112,6 @@ def _parse_headers(
     return parsed
 
 
-def _group_conflict(
-    stored: Sequence[FilingEntityRecord], parsed: Sequence[FilingEntityRecord]
-) -> dict[str, object] | None:
-    """Describe how a stored entity group differs from the header parsed now.
-
-    Rows are compared on every field except `processed_at`, which changes with
-    each run. Returns None when the stored group is exactly the parsed one.
-    """
-
-    stored_by_id = {record.filing_entity_id: record for record in stored}
-    if len(stored_by_id) != len(stored):
-        return {"reason": "stored group has duplicate filing_entity_id values"}
-    parsed_ids = {record.filing_entity_id for record in parsed}
-    if set(stored_by_id) != parsed_ids:
-        return {
-            "reason": "stored group does not match the entity blocks in the header",
-            "stored_entities": len(stored),
-            "parsed_entities": len(parsed),
-            "missing_ids": sorted(parsed_ids - set(stored_by_id)),
-            "unexpected_ids": sorted(set(stored_by_id) - parsed_ids),
-        }
-    for record in parsed:
-        old = stored_by_id[record.filing_entity_id].model_dump(exclude={"processed_at"})
-        new = record.model_dump(exclude={"processed_at"})
-        changed = sorted(field for field in new if old[field] != new[field])
-        if changed:
-            return {
-                "reason": "stored entity differs from the header",
-                "filing_entity_id": record.filing_entity_id,
-                "entity_ordinal": record.entity_ordinal,
-                "entity_role": record.entity_role,
-                "cik": record.cik,
-                "changed_fields": changed,
-                "stored_entity_block_sha256": old["entity_block_sha256"],
-                "parsed_entity_block_sha256": new["entity_block_sha256"],
-            }
-    return None
-
-
 def _plan_inserts(
     parent_ids: set[str],
     parsed: EntityGroups,
@@ -171,7 +133,7 @@ def _plan_inserts(
         if existing is None:
             new.extend(records)
             continue
-        conflict = _group_conflict(existing, records)
+        conflict = group_difference(existing, records, "filing_entity_id", "entities")
         if conflict is None:
             summary.filings_skipped += 1
             summary.entities_skipped += len(existing)
@@ -181,7 +143,7 @@ def _plan_inserts(
                 "filing_entities_conflict",
                 filing_id=filing_id,
                 source_path=records[0].source_path,
-                **conflict,
+                reason=conflict,
             )
     logger.info(
         "filing_entities_skipped",
@@ -200,7 +162,9 @@ def _verify_stored_groups(table: Table, parsed: EntityGroups) -> None:
             f"Stored entity groups for {len(stored)} filings; expected {len(parsed)}"
         )
     for filing_id, records in parsed.items():
-        conflict = _group_conflict(stored[filing_id], records)
+        conflict = group_difference(
+            stored[filing_id], records, "filing_entity_id", "entities"
+        )
         if conflict is not None:
             raise ValueError(f"Entities of {filing_id} after commit: {conflict}")
 

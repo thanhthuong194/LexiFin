@@ -221,8 +221,8 @@ def _add_invalid_entry(table: Table) -> None:
 @pytest.mark.parametrize(
     "case",
     [
-        (_drop_last_entry, EIGHT_K_ID, "differ"),
-        (_add_stale_filing, TEN_K_ID, "differ"),
+        (_drop_last_entry, EIGHT_K_ID, "the source now yields"),
+        (_add_stale_filing, TEN_K_ID, "the source now yields"),
         (_add_invalid_entry, TEN_K_ID, "stored entry is invalid"),
     ],
 )

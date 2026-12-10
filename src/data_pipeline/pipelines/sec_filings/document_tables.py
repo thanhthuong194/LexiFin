@@ -29,7 +29,6 @@ from src.data_pipeline.pipelines.sec_filings.document_table_state import (
     classify_documents,
     document_context,
     stored_state,
-    table_difference,
     verify_written,
 )
 from src.data_pipeline.quality.sec_filings.document_tables import (
@@ -41,6 +40,7 @@ from src.data_pipeline.storage.iceberg import (
     GroupSummary,
     append_verified,
     filing_dates_filter,
+    group_difference,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
@@ -144,8 +144,11 @@ def _validate_built(
                 "table_document_failed", error=problem, **document_context(parent)
             )
         elif parent.document_id in plan.resumed:
-            difference = table_difference(
-                plan.resumed[parent.document_id], result.tables
+            difference = group_difference(
+                plan.resumed[parent.document_id],
+                result.tables,
+                "table_ordinal",
+                "tables",
             )
             if difference is not None:
                 _conflict(summary, difference, **document_context(parent))

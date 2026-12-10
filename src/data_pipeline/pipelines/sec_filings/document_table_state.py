@@ -26,6 +26,7 @@ from src.data_pipeline.quality.sec_filings.narrative import (
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
     filing_dates_filter,
+    group_difference,
     read_groups_in,
 )
 
@@ -238,26 +239,6 @@ def classify_documents(
     return result
 
 
-def table_difference(
-    stored: Sequence[DocumentTableRecord], expected: Sequence[DocumentTableRecord]
-) -> str | None:
-    """Compare tables on every field except `processed_at`."""
-
-    old = {t.table_ordinal: t.model_dump(exclude={"processed_at"}) for t in stored}
-    new = {t.table_ordinal: t.model_dump(exclude={"processed_at"}) for t in expected}
-    if old.keys() != new.keys():
-        return f"stored {len(old)} tables, but the document now yields {len(new)}"
-    changed = sorted(
-        {
-            name
-            for o, row in new.items()
-            for name, value in row.items()
-            if old[o][name] != value
-        }
-    )
-    return f"stored tables differ in {changed}" if changed else None
-
-
 def verify_written(
     tables: tuple[Table, Table | None],
     plan: TablePlan,
@@ -288,6 +269,8 @@ def verify_written(
             stored_tables.get(parent.document_id, ()),
             None if cells_table is None else stored_cells.get(parent.document_id, []),
         )
-        problem = problem or table_difference(stored, expected)
+        problem = problem or group_difference(
+            stored, expected, "table_ordinal", "tables"
+        )
         if problem is not None:
             raise ValueError(f"{parent.document_id} after commit: {problem}")

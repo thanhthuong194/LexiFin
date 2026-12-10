@@ -555,6 +555,24 @@ def append_rows(
     )
 
 
+def group_difference(
+    stored: Sequence[BaseModel], expected: Sequence[BaseModel], key: str, noun: str
+) -> str | None:
+    """How a stored group differs from the rows built now, ignoring `processed_at`.
+
+    Rows are matched by `key`; None when both hold the same rows.
+    """
+
+    old = {getattr(r, key): r.model_dump(exclude={"processed_at"}) for r in stored}
+    new = {getattr(r, key): r.model_dump(exclude={"processed_at"}) for r in expected}
+    if len(old) != len(stored) or old.keys() != new.keys():
+        return f"stored {len(stored)} {noun}, but the source now yields {len(new)}"
+    changed = sorted(
+        {name for k, row in new.items() for name in row if old[k][name] != row[name]}
+    )
+    return f"stored {noun} differ in {changed}" if changed else None
+
+
 def append_verified(
     table: Table, rows: Sequence[BaseModel], arrow_schema: pa.Schema, key_column: str
 ) -> None:

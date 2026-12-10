@@ -117,23 +117,3 @@ def classify_filings(
         if reason is not None:
             plan.conflicts.append(({"filing_id": filing.filing_id}, reason))
     return plan
-
-
-def instances_difference(
-    stored: Sequence[XbrlInstanceRecord], expected: Sequence[XbrlInstanceRecord]
-) -> str | None:
-    """Compare a filing's stored and re-parsed instances, ignoring `processed_at`."""
-
-    old = {i.instance_id: i.model_dump(exclude={"processed_at"}) for i in stored}
-    new = {i.instance_id: i.model_dump(exclude={"processed_at"}) for i in expected}
-    if old.keys() != new.keys():
-        return f"stored instances {sorted(old)} differ from {sorted(new)}"
-    changed = sorted(
-        {
-            name
-            for key, row in new.items()
-            for name in row
-            if old[key][name] != row[name]
-        }
-    )
-    return f"stored instances differ in {changed}" if changed else None

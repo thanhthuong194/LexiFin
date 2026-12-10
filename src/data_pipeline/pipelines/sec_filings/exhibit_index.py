@@ -20,6 +20,7 @@ from src.data_pipeline.contracts.sec_filings.filings import FilingRecord
 from src.data_pipeline.storage.iceberg import (
     append_verified,
     filing_dates_filter,
+    group_difference,
     iter_rows,
     open_silver_catalog,
     read_groups_in,
@@ -253,28 +254,20 @@ def _compare(
 
     new: list[ExhibitRecord] = []
     for filing_id in sorted(built.keys() | stored.keys()):
-        expected = [
-            r.model_dump(exclude={"processed_at"}) for r in built.get(filing_id, [])
-        ]
+        expected = built.get(filing_id, [])
         rows = stored.get(filing_id, [])
         if not rows:
-            new.extend(built[filing_id])
+            new.extend(expected)
             continue
         try:
-            found = [
-                r.model_dump(exclude={"processed_at"})
-                for r in sorted(
-                    (ExhibitRecord.model_validate(row) for row in rows),
-                    key=lambda r: r.exhibit_ordinal,
-                )
-            ]
+            found = [ExhibitRecord.model_validate(row) for row in rows]
         except ValidationError as error:
-            reason = f"stored entry is invalid: {error.errors()[0]['msg']}"
+            reason: str | None = f"stored entry is invalid: {error.errors()[0]['msg']}"
         else:
-            if found == expected:
+            reason = group_difference(found, expected, "exhibit_id", "entries")
+            if reason is None:
                 summary.filings_skipped += 1
                 continue
-            reason = "stored entries differ from the Exhibit Index"
         summary.filings_conflicted += 1
         logger.error(
             "exhibit_index_filing_conflict", filing_id=filing_id, reason=reason
