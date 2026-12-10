@@ -91,17 +91,15 @@ class Session(Protocol):
         ...
 
 
-def connect(
-    uri: str | None = None, user: str | None = None, password: str | None = None
-) -> Driver:
-    """A driver for `uri`, `user`, `password`, each defaulting to
-    `NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD` (repository `.env` loaded;
-    variables already set win). Checks connectivity."""
+def connect(uri: str | None = None) -> Driver:
+    """A driver for `uri` (default `NEO4J_URI`) with `NEO4J_USER` and
+    `NEO4J_PASSWORD` (repository `.env` loaded; variables already set win).
+    Checks connectivity."""
 
     load_dotenv(REPOSITORY_ROOT / ".env", override=False)
     uri = uri or os.environ.get("NEO4J_URI")
-    user = user or os.environ.get("NEO4J_USER")
-    password = password or os.environ.get("NEO4J_PASSWORD")
+    user = os.environ.get("NEO4J_USER")
+    password = os.environ.get("NEO4J_PASSWORD")
     if not uri:
         raise ValueError("no Neo4j URI: pass one or set NEO4J_URI in .env")
     if not user or not password:
@@ -124,18 +122,6 @@ def _identifier(value: str) -> str:
 def _count(session: Session, query: str, rows: list[dict[str, Any]]) -> int:
     record = session.run(query, {"rows": rows}).single()
     return int(record["n"]) if record is not None else 0
-
-
-def ensure_constraints(session: Session) -> None:
-    for statement in CONSTRAINTS:
-        session.run(statement).consume()
-
-
-def clear(session: Session) -> None:
-    """Delete every `Entity` node and its relationships (before a reload of
-    Gold rebuilt from scratch, so removed rows do not linger)."""
-
-    session.run(CLEAR).consume()
 
 
 def _grouped(
@@ -251,12 +237,15 @@ def load_gold(
     session: Session, gold_dir: Path, *, replace: bool = False
 ) -> LoadSummary:
     """Load every `graph_rag` table of `LOADS` that exists in Gold; the
-    others (layer 2 not built yet) are listed in `skipped`."""
+    others (layer 2 not built yet) are listed in `skipped`. `replace` first
+    deletes every `Entity` node and its relationships, so rows removed from
+    Gold do not linger."""
 
     summary = LoadSummary()
-    ensure_constraints(session)
+    for statement in CONSTRAINTS:
+        session.run(statement).consume()
     if replace:
-        clear(session)
+        session.run(CLEAR).consume()
     with open_gold_catalog_read_only(gold_dir) as catalog:
         for name, columns, loader in LOADS:
             identifier = f"graph_rag.{name}"

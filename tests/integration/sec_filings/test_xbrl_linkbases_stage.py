@@ -27,7 +27,6 @@ from src.data_pipeline.transforms.sec_filings.xbrl_model_reader import (
     XbrlProcessorError,
 )
 from src.data_pipeline.transforms.sec_filings.xbrl_processor import (
-    ProcessorSettings,
     load_instance,
 )
 from tests.conftest import STATEMENT_ROLE
@@ -71,14 +70,6 @@ def _snapshots(data_dir: Path) -> tuple[int | None, ...]:
 
 def _counts(data_dir: Path) -> tuple[int, ...]:
     return tuple(len(_rows(data_dir, t)) for t in (LABELS, NETWORKS, RELATIONSHIPS))
-
-
-def _settings(data_dir: Path) -> ProcessorSettings:
-    return ProcessorSettings(
-        cache_dir=data_dir / "_cache" / "arelle",
-        allow_network=False,
-        http_user_agent=None,
-    )
 
 
 def _delete(data_dir: Path, identifier: str, column: str, value: str) -> None:

@@ -30,8 +30,6 @@ from src.data_pipeline.storage.iceberg import (
     read_groups_in,
 )
 
-StoredRows = Mapping[str, Sequence[dict[str, Any]]]
-
 
 @dataclass
 class TablePlan:

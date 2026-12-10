@@ -22,7 +22,6 @@ from src.data_pipeline.storage.iceberg import (
     filing_dates_filter,
     group_difference,
     iter_rows,
-    open_silver_catalog,
     read_groups_in,
     read_rows_in,
     verify_written_groups,
@@ -303,12 +302,21 @@ def _run_batch(
     return True
 
 
-def _run_exhibits(
-    catalog: Catalog,
-    data_dir: Path,
-    processed_at: datetime,
-    summary: ExhibitIndexStageSummary,
+def run_exhibit_index(
+    catalog: Catalog, context: StageContext, summary: ExhibitIndexStageSummary
 ) -> None:
+    """Build `sec_filings.exhibits` from the stored Exhibit Index tables.
+
+    Reads the exhibit regions of the stored sections and their tables,
+    cells and links; no Bronze is read. Every run rebuilds each filing's
+    entries in batches of FILINGS_PER_COMMIT filings, reading only their
+    partitions: filings not stored yet are appended, one commit per batch,
+    and stored filings must match exactly. A conflict rejects its batch and
+    the run; earlier batches stay committed. Unexpected errors are logged
+    and raised.
+    """
+
+    data_dir = context.data_dir
     table, _ = EXHIBITS_SPEC.open(catalog, data_dir)
     with timed_operation("exhibit_index.read_parents"):
         filings = {
@@ -334,28 +342,10 @@ def _run_exhibits(
             batch_filings = {filing_id: filings[filing_id] for filing_id in batch}
             if not _run_batch(
                 catalog,
-                (data_dir, processed_at, table),
+                (data_dir, context.processed_at, table),
                 batch_regions,
                 batch_filings,
                 summary,
             ):
                 return
     summary.status = "completed"
-
-
-def run_exhibit_index(context: StageContext) -> ExhibitIndexStageSummary:
-    """Build `sec_filings.exhibits` from the stored Exhibit Index tables.
-
-    Reads the exhibit regions of the stored sections and their tables,
-    cells and links; no Bronze is read. Every run rebuilds each filing's
-    entries in batches of FILINGS_PER_COMMIT filings, reading only their
-    partitions: filings not stored yet are appended, one commit per batch,
-    and stored filings must match exactly. A conflict rejects its batch and
-    the run; earlier batches stay committed. Unexpected errors are logged
-    and raised.
-    """
-
-    summary = ExhibitIndexStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_exhibits(catalog, context.data_dir, context.processed_at, summary)
-    return summary

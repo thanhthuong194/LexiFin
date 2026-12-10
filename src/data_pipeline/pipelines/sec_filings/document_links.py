@@ -5,7 +5,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from itertools import batched
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
@@ -28,7 +27,6 @@ from src.data_pipeline.storage.iceberg import (
     append_verified,
     filing_dates_filter,
     iter_rows,
-    open_silver_catalog,
     read_groups_in,
     summarize_groups,
 )
@@ -255,15 +253,23 @@ def _read_sources(documents_table: Table) -> list[_Source]:
     )
 
 
-def _run_links(
-    catalog: Catalog,
-    data_dir: Path,
-    run: tuple[SecBronze, datetime],
-    summary: DocumentLinksStageSummary,
+def run_document_links(
+    catalog: Catalog, context: StageContext, summary: DocumentLinksStageSummary
 ) -> None:
-    table, _ = DOCUMENT_LINKS_SPEC.open(catalog, data_dir)
+    """Build `sec_filings.document_links` from every HTML document.
+
+    Complete stored groups, judged by their summaries, are skipped without
+    reading Bronze; any conflict rejects the run before the first write.
+    Every other HTML document is read by offsets, verified, parsed once and
+    its `<a href>` elements resolved against the documents of its filing, in
+    batches of FILINGS_PER_COMMIT filings, one commit each. An invalid source
+    rejects its batch before that batch's write; earlier batches stay
+    committed.
+    """
+
+    table, _ = DOCUMENT_LINKS_SPEC.open(catalog, context.data_dir)
     with timed_operation("document_links.read"):
-        documents_table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
+        documents_table, _ = DOCUMENTS_SPEC.open(catalog, context.data_dir)
         sources = _read_sources(documents_table)
         stored = summarize_groups(
             table,
@@ -282,28 +288,9 @@ def _run_links(
     by_filing: dict[str, list[_Source]] = defaultdict(list)
     for source in candidates:
         by_filing[source.filing_id].append(source)
+    run = (context.bronze, context.processed_at)
     for filings in batched(by_filing.values(), FILINGS_PER_COMMIT, strict=False):
         batch = [source for group in filings for source in group]
         if not _run_batch((documents_table, table), batch, run, summary):
             return
     summary.status = "completed"
-
-
-def run_document_links(context: StageContext) -> DocumentLinksStageSummary:
-    """Build `sec_filings.document_links` from every HTML document.
-
-    Complete stored groups, judged by their summaries, are skipped without
-    reading Bronze; any conflict rejects the run before the first write.
-    Every other HTML document is read by offsets, verified, parsed once and
-    its `<a href>` elements resolved against the documents of its filing, in
-    batches of FILINGS_PER_COMMIT filings, one commit each. An invalid source
-    rejects its batch before that batch's write; earlier batches stay
-    committed.
-    """
-
-    summary = DocumentLinksStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_links(
-            catalog, context.data_dir, (context.bronze, context.processed_at), summary
-        )
-    return summary

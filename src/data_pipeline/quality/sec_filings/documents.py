@@ -1,30 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
 
-from src.data_pipeline.contracts.sec_filings.documents import document_id_for
+from src.data_pipeline.contracts.sec_filings.documents import (
+    DocumentRecord,
+    document_id_for,
+)
 from src.data_pipeline.contracts.sec_filings.filings import FilingRecord
 
 
-class DocumentGroupMember(Protocol):
-    """The document fields a filing's inventory is judged by."""
-
-    @property
-    def document_id(self) -> str: ...
-
-    @property
-    def document_ordinal(self) -> int: ...
-
-    @property
-    def role(self) -> str: ...
-
-    @property
-    def source_submission_sha256(self) -> str: ...
-
-
 def documents_problem(
-    parent: FilingRecord, group: Sequence[DocumentGroupMember]
+    parent: FilingRecord, group: Sequence[DocumentRecord]
 ) -> str | None:
     """Return why a filing's documents are not one complete inventory, or None."""
 

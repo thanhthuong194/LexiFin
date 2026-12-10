@@ -126,24 +126,6 @@ def data_files(table: Table, year: int) -> list[str]:
     return [task.file.file_path for task in tasks]
 
 
-def vector_hashes(embeddings: Table, model_id: str, year: int) -> dict[str, str]:
-    """`chunk_id` -> `chunk_sha256` of the model's vectors of one year (no
-    vector data read)."""
-
-    found: dict[str, str] = {}
-    columns = ("chunk_id", "model_id", "chunk_sha256")
-    for batch in scan_batches(embeddings, columns, files=year_filter(year)):
-        mine = batch.filter(pc.equal(batch["model_id"], model_id))
-        found.update(
-            zip(
-                mine["chunk_id"].to_pylist(),
-                mine["chunk_sha256"].to_pylist(),
-                strict=True,
-            )
-        )
-    return found
-
-
 @dataclass(frozen=True)
 class YearVectors:
     """The model's vectors of one year, located without reading them:

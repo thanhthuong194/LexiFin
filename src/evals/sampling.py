@@ -732,25 +732,20 @@ def event_items(pool: Iterable[ChunkMeta]) -> list[ChunkMeta]:
     return list(best.values())
 
 
-def _item_code(chunk: ChunkMeta) -> str | None:
-    return chunk.item_code
-
-
 def plan_spread(
     pool: Iterable[ChunkMeta],
     qtype: QuestionType,
     quota: int,
     picker: Picker,
-    key: Callable[[ChunkMeta], str | None],
 ) -> list[PlannedTask]:
-    """Single-passage tasks spread over the values of `key` (8-K item code,
-    relation kind; cell key SPREAD_DIMS[qtype]): the least-used value first,
-    then `Picker.chunks`; one task per filing."""
+    """Single-passage tasks spread over the values of the chunk attribute
+    SPREAD_DIMS[qtype] (8-K item code, relation kind; also the cell key): the
+    least-used value first, then `Picker.chunks`; one task per filing."""
 
     dim = SPREAD_DIMS[qtype]
     by_value: dict[str, list[ChunkMeta]] = defaultdict(list)
     for chunk in pool:
-        value = key(chunk)
+        value: str | None = getattr(chunk, dim)
         if value is not None:
             by_value[value].append(chunk)
     planned: list[PlannedTask] = []
@@ -1046,11 +1041,12 @@ def plan_tasks(
     `reworded` (default: every `temporal_pairs` pair)."""
 
     pool = [c for c in candidates if is_eligible(c)]
-    text = [c for c in pool if c.chunk_kind == "text"]
+    pools = _single_pools(pool)
+    text = pools["fact"]
     planned: list[PlannedTask] = []
 
-    def singles(qtype: QuestionType, chunks: Iterable[ChunkMeta]) -> None:
-        for chunk in picker.chunks(chunks, qtype, quotas.get(qtype, 0)):
+    def singles(qtype: QuestionType) -> None:
+        for chunk in picker.chunks(pools[qtype], qtype, quotas.get(qtype, 0)):
             planned.append(PlannedTask(qtype, (chunk,)))
 
     def doubles(qtype: QuestionType, pairs: Sequence[Pair]) -> None:
@@ -1070,24 +1066,30 @@ def plan_tasks(
         doubles("temporal_change", temporal)
     if quotas.get("event_8k"):
         planned += plan_spread(
-            event_items(pool), "event_8k", quotas["event_8k"], picker, _item_code
+            event_items(pool), "event_8k", quotas["event_8k"], picker
         )
     if quotas.get("relation"):
-        planned += plan_spread(
-            text,
-            "relation",
-            quotas["relation"],
-            picker,
-            lambda c: c.relation,
-        )
+        planned += plan_spread(text, "relation", quotas["relation"], picker)
     doubles("multi_hop", filing_pairs(pool, picker.seed))
     doubles("compare_periods", period_pairs(pool, picker.seed))
     doubles("compare_companies", company_pairs(pool, picker.seed))
-    singles("list", (c for c in text if c.list_lines >= LIST_MIN_LINES))
-    singles("summary", (c for c in text if c.chars >= SUMMARY_MIN_CHARS))
-    singles("table_lookup", (c for c in pool if c.chunk_kind == "table"))
-    singles("fact", text)
+    singles("list")
+    singles("summary")
+    singles("table_lookup")
+    singles("fact")
     return planned
+
+
+def _single_pools(pool: Sequence[ChunkMeta]) -> dict[QuestionType, list[ChunkMeta]]:
+    """Eligible chunks per single-passage type (`fact`: every text chunk)."""
+
+    text = [c for c in pool if c.chunk_kind == "text"]
+    return {
+        "fact": text,
+        "table_lookup": [c for c in pool if c.chunk_kind == "table"],
+        "list": [c for c in text if c.list_lines >= LIST_MIN_LINES],
+        "summary": [c for c in text if c.chars >= SUMMARY_MIN_CHARS],
+    }
 
 
 def plan_extra(
@@ -1100,14 +1102,7 @@ def plan_extra(
     shortfall), each to the EXTRA_TYPES type with the fewest tasks so far;
     a company's heading still once per type."""
 
-    pool = [c for c in candidates if is_eligible(c)]
-    text = [c for c in pool if c.chunk_kind == "text"]
-    pools: dict[QuestionType, list[ChunkMeta]] = {
-        "fact": text,
-        "table_lookup": [c for c in pool if c.chunk_kind == "table"],
-        "list": [c for c in text if c.list_lines >= LIST_MIN_LINES],
-        "summary": [c for c in text if c.chars >= SUMMARY_MIN_CHARS],
-    }
+    pools = _single_pools([c for c in candidates if is_eligible(c)])
     counts = Counter(task.question_type for task in planned)
     asked = {
         (task.question_type, c.cik, c.title or c.section_title)
@@ -2026,33 +2021,6 @@ def sample_tasks(
         settings.split,
     )
     return tasks, int(version) if version else None
-
-
-# EvalTask / CompanyRef fields added for v2, left out of a task's JSON at
-# their defaults so v1 `tasks.jsonl` stay byte-identical.
-V2_TASK_FIELDS = ("computed", "tags", "hard_negative_chunks", "split")
-V2_COMPANY_FIELDS = ("former_names", "sector")
-
-
-def task_json(task: EvalTask) -> str:
-    """A task's JSON line without v2-only fields at their defaults."""
-
-    exclude: dict[str, Any] = {
-        name: True
-        for name in V2_TASK_FIELDS
-        if getattr(task, name) == EvalTask.model_fields[name].get_default()
-    }
-    unset = {
-        index: {
-            name
-            for name in V2_COMPANY_FIELDS
-            if getattr(company, name) == CompanyRef.model_fields[name].get_default()
-        }
-        for index, company in enumerate(task.companies)
-    }
-    if any(unset.values()):
-        exclude["companies"] = {i: names for i, names in unset.items() if names}
-    return task.model_dump_json(exclude=exclude)
 
 
 def split_batches(tasks: Sequence[EvalTask], batches: int) -> list[list[EvalTask]]:

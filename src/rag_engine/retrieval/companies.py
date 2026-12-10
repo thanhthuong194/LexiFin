@@ -36,7 +36,7 @@ _MIN_TEXT_TICKER = 2
 _VI_COMPANY_BEFORE = re.compile(
     r"\b(của|công\s+ty|cổ\s+phiếu|mã|tập\s+đoàn|hãng)\s+$", re.IGNORECASE
 )
-_VIETNAMESE = re.compile(
+VIETNAMESE = re.compile(
     r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", re.IGNORECASE
 )
 # Tickers that are also English words or finance abbreviations: in a
@@ -154,7 +154,6 @@ class CompanyIndex:
             for name in {normalize_name(n) for n in company.names} - {""}:
                 self._by_name.setdefault(name, []).append(company)
         self._text_names = _text_names(self._by_name)
-        self._sentence_words = _WORD_NAMES
 
     @classmethod
     def from_qdrant(cls, client: QdrantClient, chunk_collection: str) -> CompanyIndex:
@@ -275,19 +274,17 @@ class CompanyIndex:
             if len(word) >= _MIN_PREFIX_CHARS and word not in _WORD_NAMES
         )
 
-    def find_in_text(self, text: str, confirmed: Iterable[str] = ()) -> list[Company]:
+    def find_in_text(self, text: str) -> list[Company]:
         """Companies a question names, in order of mention (the fallback when
         no query model reads the question).
 
         Tickers count as written (uppercase, 2+ letters), except tickers
         that are also words or finance abbreviations (`IT`, `ON`, `CF`...),
-        which need a `$` or to be in `confirmed` (the query model read them
-        as tickers). Names count as whole words; a one-word name must be
+        which need a `$`. Names count as whole words; a one-word name must be
         capitalized ("Target", not "target gross margin")."""
 
         found: dict[str, tuple[int, Company]] = {}
-        keys = {_ticker_key(t) for t in confirmed}
-        for written in self._ticker_matches(text, keys):
+        for written in self._ticker_matches(text, set()):
             found.setdefault(written.company.cik, (written.start, written.company))
         ascii_text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore")
         tokens = [
@@ -296,9 +293,7 @@ class CompanyIndex:
         ]
         lowered = [token.lower() for _, token in tokens]
         for words, company in self._text_names:
-            position = _find_words(
-                tokens, lowered, words, ascii_text.decode(), self._sentence_words
-            )
+            position = _find_words(tokens, lowered, words, ascii_text.decode())
             if position is not None:
                 found.setdefault(company.cik, (position, company))
         return [company for _, company in sorted(found.values(), key=lambda f: f[0])]
@@ -317,7 +312,7 @@ class CompanyIndex:
         acronym ("CMS's")."""
 
         found: list[tuple[re.Match[str], str, Company]] = []
-        vietnamese = bool(_VIETNAMESE.search(text))
+        vietnamese = bool(VIETNAMESE.search(text))
         for match in _TICKER.finditer(text):
             key = _ticker_key(match.group(1))
             company = self._by_ticker.get(key)
@@ -430,7 +425,6 @@ def _find_words(
     lowered: list[str],
     words: tuple[str, ...],
     text: str,
-    common: frozenset[str] | set[str],
 ) -> int | None:
     """Where `words` first appear as a name: a one-word name capitalized,
     not followed by another capitalized word (`Apple Hospitality REIT`), and
@@ -452,7 +446,7 @@ def _find_words(
                     and not following.isupper()
                     and following.lower() not in _SUFFIXES
                 )
-                or (words[0] in common and sentence_start)
+                or (words[0] in _WORD_NAMES and sentence_start)
             ):
                 continue
         return start

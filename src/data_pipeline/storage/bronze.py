@@ -182,12 +182,6 @@ def atomic_write_text(
     atomic_write_bytes(path, contents.encode(), overwrite=overwrite)
 
 
-def _json_value(value: BaseModel | dict[str, Any]) -> dict[str, Any]:
-    if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
-    return value
-
-
 def atomic_write_json(
     path: Path,
     value: BaseModel | dict[str, Any],
@@ -196,8 +190,10 @@ def atomic_write_json(
 ) -> None:
     """Atomically write deterministic, human-readable JSON."""
 
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
     contents = json.dumps(
-        _json_value(value),
+        value,
         ensure_ascii=False,
         indent=2,
         sort_keys=True,
@@ -208,11 +204,7 @@ def atomic_write_json(
 def atomic_write_jsonl(path: Path, values: Iterable[BaseModel]) -> None:
     """Atomically write one compact JSON object per line."""
 
-    lines = [
-        json.dumps(value.model_dump(mode="json"), ensure_ascii=False, sort_keys=True)
-        for value in values
-    ]
-    atomic_write_text(path, "".join(f"{line}\n" for line in lines))
+    atomic_write_bytes(path, b"".join(_jsonl_line(value) for value in values))
 
 
 def _jsonl_line(value: BaseModel) -> bytes:

@@ -14,6 +14,7 @@ from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
 from src.data_pipeline.storage.native_rag.embeddings import EMBEDDINGS_TABLE
 from src.data_pipeline.transforms.native_rag.context import embedded_text
 from src.rag_engine.embedding.audit import cosine, sample_rank
+from src.rag_engine.embedding.pipeline import stored_hashes
 from src.rag_engine.indexing.companies import (
     collection_companies,
     gold_names,
@@ -25,7 +26,6 @@ from src.rag_engine.indexing.pipeline import (
     file_rows,
     outside_years,
     stored_points,
-    vector_hashes,
     vectors_of,
     year_points,
 )
@@ -88,7 +88,7 @@ def _expected(
 
     found = _Expected()
     for year in table_years(chunks, embeddings):
-        hashes = vector_hashes(embeddings, request.model_id, year)
+        hashes = stored_hashes(embeddings, request.model_id, year)[0]
         wanted: dict[str, str] = {}
         for path in data_files(chunks, year):
             for row in file_rows(chunks, path, DIGEST_COLUMNS):

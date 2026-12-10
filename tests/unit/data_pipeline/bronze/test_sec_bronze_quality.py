@@ -143,23 +143,22 @@ class _ExplodingHashes(FileHashCache):
         raise PermissionError(f"denied: {path}")
 
 
-def test_manifest_entry_is_incomplete_on_oserror(tmp_path: Path) -> None:
-    assert not manifest_entry_is_complete(
-        _entry(tmp_path), tmp_path, _ExplodingHashes()
-    )
-
-
-def test_manifest_entry_is_incomplete_when_stat_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failing", ["hash", "stat"])
+def test_manifest_entry_is_incomplete_on_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
     entry = _entry(tmp_path)
+    hashes = FileHashCache()
+    if failing == "hash":
+        hashes = _ExplodingHashes()
+    else:
 
-    def broken_is_file(_self: Path) -> bool:
-        raise OSError("I/O error")
+        def broken_is_file(_self: Path) -> bool:
+            raise OSError("I/O error")
 
-    monkeypatch.setattr(Path, "is_file", broken_is_file)
+        monkeypatch.setattr(Path, "is_file", broken_is_file)
 
-    assert not manifest_entry_is_complete(entry, tmp_path, FileHashCache())
+    assert not manifest_entry_is_complete(entry, tmp_path, hashes)
 
 
 def test_validate_manifest_rejects_duplicate_run_and_filing(tmp_path: Path) -> None:

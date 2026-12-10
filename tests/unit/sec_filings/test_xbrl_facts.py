@@ -170,9 +170,7 @@ def _load(directory: Path, html: str) -> LoadedInstance:
         SourceFile("doc-0001", "report.htm", html.encode(), is_entry=True),
         SourceFile("doc-0003", "schema.xsd", SCHEMA.encode(), is_entry=False),
     ]
-    settings = ProcessorSettings(
-        cache_dir=directory / "cache", allow_network=False, http_user_agent=None
-    )
+    settings = ProcessorSettings(cache_dir=directory / "cache")
     return load_instance(files, is_inline=True, target_name=None, settings=settings)
 
 

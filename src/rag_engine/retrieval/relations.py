@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
+from src.rag_engine.graph.neo4j_store import company_node_id
 from src.rag_engine.retrieval.expand import Passage
 
 if TYPE_CHECKING:
@@ -116,12 +117,11 @@ class GraphStore(Protocol):
 class Neo4jGraph:
     """`GraphStore` reading a Neo4j database (read transactions only)."""
 
-    def __init__(self, driver: Driver, database: str | None = None) -> None:
+    def __init__(self, driver: Driver) -> None:
         self._driver = driver
-        self._database = database
 
     def run(self, template: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
-        with self._driver.session(database=self._database) as session:
+        with self._driver.session() as session:
             return session.execute_read(
                 lambda tx: [r.data() for r in tx.run(TEMPLATES[template], dict(params))]
             )
@@ -150,10 +150,6 @@ def risk_codes(store: GraphStore) -> tuple[str, ...]:
 
 def sic_codes(values: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v.strip() for v in values if _SIC.fullmatch(v.strip())))
-
-
-def _node_id(cik: str) -> str:
-    return f"cik:{cik}"
 
 
 def _line(row: Mapping[str, Any]) -> str:
@@ -212,7 +208,7 @@ def _calls(
         names = " and ".join(n for _, n in companies) or "companies"
         params: dict[str, Any] = {
             "risk_codes": list(request.risk_codes),
-            "company_ids": [_node_id(c) for c, _ in companies],
+            "company_ids": [company_node_id(c) for c, _ in companies],
             "sic_codes": list(request.sic_codes),
         }
         return [(names, companies[0][0] if len(companies) == 1 else "", params)]
@@ -221,11 +217,11 @@ def _calls(
             notes.append(f"{kind}: needs two companies")
             return []
         (x, x_name), (y, y_name) = companies[:2]
-        pair = {"company_id": _node_id(x), "other_id": _node_id(y)}
+        pair = {"company_id": company_node_id(x), "other_id": company_node_id(y)}
         return [(f"{x_name} and {y_name}", "", pair)]
     if not companies:
         notes.append(f"{kind}: no company resolved")
-    return [(n, c, {"company_id": _node_id(c)}) for c, n in companies]
+    return [(n, c, {"company_id": company_node_id(c)}) for c, n in companies]
 
 
 def passages(

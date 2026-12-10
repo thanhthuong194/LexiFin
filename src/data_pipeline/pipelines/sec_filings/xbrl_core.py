@@ -5,7 +5,6 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
@@ -35,7 +34,6 @@ from src.data_pipeline.storage.iceberg import (
     count_groups,
     filing_dates_filter,
     group_difference,
-    open_silver_catalog,
     read_groups_in,
     verify_written_values,
 )
@@ -293,21 +291,29 @@ def _run_batch(
     return True
 
 
-def _run_xbrl(
-    catalog: Catalog,
-    data_dir: Path,
-    run_inputs: tuple[SecBronze, datetime],
-    summary: XbrlCoreStageSummary,
+def run_xbrl_core(
+    catalog: Catalog, context: StageContext, summary: XbrlCoreStageSummary
 ) -> None:
-    bronze, processed_at = run_inputs
-    tables = {}
-    for identifier, spec in XBRL_CORE_SPECS.items():
-        tables[identifier], _ = spec.open(catalog, data_dir)
+    """Build `xbrl_instances`, `xbrl_contexts` and `xbrl_units` from XBRL sources.
+
+    Filings are classified against the three tables before reading Bronze:
+    complete ones are skipped, recoverable ones re-parsed to append missing
+    context or unit groups. Each candidate filing's Inline and XML instance
+    documents are verified by offsets and checksum and parsed once. Stored
+    contexts and units are judged by their row counts; any conflict rejects
+    the run before the first write. Candidates are validated and committed
+    in batches of FILINGS_PER_COMMIT filings: instances, then contexts, then
+    units, each verified after its append. An invalid filing rejects its
+    batch; earlier batches stay committed.
+    """
+
+    data_dir = context.data_dir
+    tables = {
+        identifier: spec.open(catalog, data_dir)[0]
+        for identifier, spec in XBRL_CORE_SPECS.items()
+    }
     with timed_operation("xbrl_core.read_parents"):
-        filings = sorted(
-            read_filings(FILINGS_SPEC.open(catalog, data_dir)[0]),
-            key=lambda f: (f.filing_date, f.filing_id),
-        )
+        filings = read_filings(FILINGS_SPEC.open(catalog, data_dir)[0])
         documents_table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
         stored = read_instance_groups(tables[XBRL_INSTANCES_TABLE])
         sources = {
@@ -331,8 +337,8 @@ def _run_xbrl(
     summary.filings_considered = len(filings)
     with timed_operation("xbrl_core.validate", phase="existing_state"):
         plan = classify_filings(filings, sources, stored, children)
-    for context, reason in plan.conflicts:
-        logger.error("xbrl_instance_conflict", reason=reason, **context)
+    for fields, reason in plan.conflicts:
+        logger.error("xbrl_instance_conflict", reason=reason, **fields)
     summary.filings_conflicted, summary.filings_skipped = (
         len(plan.conflicts),
         plan.skipped,
@@ -344,7 +350,11 @@ def _run_xbrl(
     candidates = plan.new + [f for f in filings if f.filing_id in plan.recover]
     for batch in batched(candidates, FILINGS_PER_COMMIT, strict=False):
         if not _run_batch(
-            tables, batch, plan, (bronze, processed_at, documents_table), summary
+            tables,
+            batch,
+            plan,
+            (context.bronze, context.processed_at, documents_table),
+            summary,
         ):
             return
     summary.filings_recovered = len(plan.recover)
@@ -355,25 +365,3 @@ def _run_xbrl(
     )
     logger.info("xbrl_instance_recovered", filings=summary.filings_recovered)
     summary.status = "completed"
-
-
-def run_xbrl_core(context: StageContext) -> XbrlCoreStageSummary:
-    """Build `xbrl_instances`, `xbrl_contexts` and `xbrl_units` from XBRL sources.
-
-    Filings are classified against the three tables before reading Bronze:
-    complete ones are skipped, recoverable ones re-parsed to append missing
-    context or unit groups. Each candidate filing's Inline and XML instance
-    documents are verified by offsets and checksum and parsed once. Stored
-    contexts and units are judged by their row counts; any conflict rejects
-    the run before the first write. Candidates are validated and committed
-    in batches of FILINGS_PER_COMMIT filings: instances, then contexts, then
-    units, each verified after its append. An invalid filing rejects its
-    batch; earlier batches stay committed.
-    """
-
-    summary = XbrlCoreStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_xbrl(
-            catalog, context.data_dir, (context.bronze, context.processed_at), summary
-        )
-    return summary

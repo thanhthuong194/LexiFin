@@ -58,9 +58,12 @@ def read_stored_checksums(table: Table) -> dict[str, StoredChecksums]:
 
 
 def read_filings(table: Table) -> list[FilingRecord]:
-    """Return every row of the table's current snapshot as a FilingRecord."""
+    """Return every row of the current snapshot as a FilingRecord, by (filing_date, filing_id)."""
 
-    return [FilingRecord.model_validate(row) for row in iter_rows(table)]
+    return sorted(
+        (FilingRecord.model_validate(row) for row in iter_rows(table)),
+        key=lambda f: (f.filing_date, f.filing_id),
+    )
 
 
 # Exhibits whose text the narrative and tables stages read besides the primary
@@ -88,13 +91,19 @@ def is_narrative_document(role: str, content_kind: str, document_type: str) -> b
 
 
 def read_narrative_documents(table: Table) -> list[DocumentRecord]:
-    """Return the narrative documents of the current snapshot, validated."""
+    """Return the narrative documents of the current snapshot, validated, by
+    (filing_date, document_id)."""
 
-    return [
-        DocumentRecord.model_validate(row)
-        for row in iter_rows(table)
-        if is_narrative_document(row["role"], row["content_kind"], row["document_type"])
-    ]
+    return sorted(
+        (
+            DocumentRecord.model_validate(row)
+            for row in iter_rows(table)
+            if is_narrative_document(
+                row["role"], row["content_kind"], row["document_type"]
+            )
+        ),
+        key=lambda d: (d.filing_date, d.document_id),
+    )
 
 
 def read_document_content(parent: DocumentRecord, bronze: SecBronze) -> bytes:

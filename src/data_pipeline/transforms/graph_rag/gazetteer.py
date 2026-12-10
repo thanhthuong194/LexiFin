@@ -224,9 +224,6 @@ class Gazetteer:
         if names:
             self._automaton.make_automaton()
 
-    def __len__(self) -> int:
-        return len(self._names) + len(self._tickers)
-
     def find(self, text: str, cik: str | None = None) -> list[GazetteerHit]:
         """Non-overlapping hits in `text` of the filer `cik`, in text order."""
 

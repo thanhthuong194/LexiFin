@@ -6,27 +6,47 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from pyiceberg.catalog import Catalog
+
 from src.data_pipeline.pipelines.sec_filings.document_links import (
+    DocumentLinksStageSummary,
     run_document_links,
 )
 from src.data_pipeline.pipelines.sec_filings.document_tables import (
+    DocumentTablesStageSummary,
     run_document_tables,
 )
-from src.data_pipeline.pipelines.sec_filings.documents import run_documents
+from src.data_pipeline.pipelines.sec_filings.documents import (
+    DocumentsStageSummary,
+    run_documents,
+)
 from src.data_pipeline.pipelines.sec_filings.exhibit_index import (
+    ExhibitIndexStageSummary,
     run_exhibit_index,
 )
 from src.data_pipeline.pipelines.sec_filings.filing_entities import (
+    FilingEntitiesStageSummary,
     run_filing_entities,
 )
 from src.data_pipeline.pipelines.sec_filings.filings import run_filings
-from src.data_pipeline.pipelines.sec_filings.narrative import run_narrative
-from src.data_pipeline.pipelines.sec_filings.xbrl_core import run_xbrl_core
+from src.data_pipeline.pipelines.sec_filings.narrative import (
+    NarrativeStageSummary,
+    run_narrative,
+)
+from src.data_pipeline.pipelines.sec_filings.xbrl_core import (
+    XbrlCoreStageSummary,
+    run_xbrl_core,
+)
 from src.data_pipeline.pipelines.sec_filings.xbrl_enrichment import (
+    XbrlEnrichmentStageSummary,
     run_xbrl_enrichment,
 )
-from src.data_pipeline.pipelines.sec_filings.xbrl_facts import run_xbrl_facts
+from src.data_pipeline.pipelines.sec_filings.xbrl_facts import (
+    XbrlFactsStageSummary,
+    run_xbrl_facts,
+)
 from src.data_pipeline.pipelines.sec_filings.xbrl_linkbases import (
+    XbrlLinkbasesStageSummary,
     run_xbrl_linkbases,
 )
 from src.data_pipeline.quality.sec_filings.silver_audit import (
@@ -34,7 +54,7 @@ from src.data_pipeline.quality.sec_filings.silver_audit import (
     audit_silver,
 )
 from src.data_pipeline.storage.bronze import SecBronze
-from src.data_pipeline.storage.iceberg import SilverTableSpec
+from src.data_pipeline.storage.iceberg import SilverTableSpec, open_silver_catalog
 from src.data_pipeline.storage.sec_filings.tables import (
     CONTENT_BLOCKS_SPEC,
     DOCUMENT_LINKS_SPEC,
@@ -82,6 +102,20 @@ class StageContext:
     audit: AuditOptions = field(default_factory=AuditOptions)
 
 
+def _in_catalog[S: StageOutcome](
+    new_summary: Callable[[], S], body: Callable[[Catalog, StageContext, S], None]
+) -> Callable[[StageContext], StageOutcome]:
+    """A stage that runs `body` on a fresh summary inside the open Silver catalog."""
+
+    def run(context: StageContext) -> S:
+        summary = new_summary()
+        with open_silver_catalog(context.data_dir) as catalog:
+            body(catalog, context, summary)
+        return summary
+
+    return run
+
+
 @dataclass(frozen=True)
 class SilverStage:
     """One step of the Bronze -> Silver pipeline.
@@ -108,62 +142,62 @@ _TABLE_STAGES = (
         "documents",
         ("filings",),
         (DOCUMENTS_SPEC,),
-        run_documents,
+        _in_catalog(DocumentsStageSummary, run_documents),
     ),
     SilverStage(
         "filing_entities",
         ("filings",),
         (FILING_ENTITIES_SPEC,),
-        run_filing_entities,
+        _in_catalog(FilingEntitiesStageSummary, run_filing_entities),
     ),
     SilverStage(
         "narrative",
         ("documents",),
         (SECTIONS_SPEC, CONTENT_BLOCKS_SPEC),
-        run_narrative,
+        _in_catalog(NarrativeStageSummary, run_narrative),
     ),
     SilverStage(
         "document_tables",
         ("documents", "narrative"),
         (DOCUMENT_TABLES_SPEC, DOCUMENT_TABLE_CELLS_SPEC),
-        run_document_tables,
+        _in_catalog(DocumentTablesStageSummary, run_document_tables),
     ),
     SilverStage(
         "document_links",
         ("documents",),
         (DOCUMENT_LINKS_SPEC,),
-        run_document_links,
+        _in_catalog(DocumentLinksStageSummary, run_document_links),
     ),
     SilverStage(
         "exhibit_index",
         ("filings", "narrative", "document_tables", "document_links"),
         (EXHIBITS_SPEC,),
-        run_exhibit_index,
+        _in_catalog(ExhibitIndexStageSummary, run_exhibit_index),
     ),
     SilverStage(
         "xbrl_core",
         ("filings", "documents"),
         (XBRL_INSTANCES_SPEC, XBRL_CONTEXTS_SPEC, XBRL_UNITS_SPEC),
-        run_xbrl_core,
+        _in_catalog(XbrlCoreStageSummary, run_xbrl_core),
     ),
     SilverStage(
         "xbrl_facts",
         # Facts are aligned with the stored narrative blocks and table cells.
         ("documents", "narrative", "document_tables", "xbrl_core"),
         (XBRL_CONCEPTS_SPEC, XBRL_FACTS_SPEC),
-        run_xbrl_facts,
+        _in_catalog(XbrlFactsStageSummary, run_xbrl_facts),
     ),
     SilverStage(
         "xbrl_enrichment",
         ("documents", "xbrl_core", "xbrl_facts"),
         (XBRL_DIMENSIONS_SPEC, XBRL_FACT_FOOTNOTES_SPEC),
-        run_xbrl_enrichment,
+        _in_catalog(XbrlEnrichmentStageSummary, run_xbrl_enrichment),
     ),
     SilverStage(
         "xbrl_linkbases",
         ("documents", "xbrl_core", "xbrl_facts"),
         (XBRL_LABELS_SPEC, XBRL_NETWORKS_SPEC, XBRL_RELATIONSHIPS_SPEC),
-        run_xbrl_linkbases,
+        _in_catalog(XbrlLinkbasesStageSummary, run_xbrl_linkbases),
     ),
 )
 # The stages in run order; the read-only integrity audit of every table last.

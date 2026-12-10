@@ -42,7 +42,7 @@ from src.data_pipeline.storage.iceberg import (
     filing_dates_filter,
     group_difference,
     iter_rows,
-    open_silver_catalog,
+    open_tables,
     read_groups_in,
     summarize_groups,
 )
@@ -192,12 +192,6 @@ def _write(
     )
 
 
-def _open_tables(catalog: Catalog, data_dir: Path) -> tuple[Table, Table]:
-    tables_table, _ = DOCUMENT_TABLES_SPEC.open(catalog, data_dir)
-    cells_table, _ = DOCUMENT_TABLE_CELLS_SPEC.open(catalog, data_dir)
-    return tables_table, cells_table
-
-
 def _lineage(row: Mapping[str, Any]) -> tuple[str, date, str]:
     return (row["filing_id"], row["filing_date"], row["source_document_sha256"])
 
@@ -219,10 +213,7 @@ def _read_state(
 
     documents_table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
     blocks_table, _ = CONTENT_BLOCKS_SPEC.open(catalog, data_dir)
-    parents = sorted(
-        read_narrative_documents(documents_table),
-        key=lambda parent: (parent.filing_date, parent.document_id),
-    )
+    parents = read_narrative_documents(documents_table)
     blocks: dict[str, list[BlockHead]] = defaultdict(list)
     for row in iter_rows(blocks_table, (*_BLOCK_HEAD, *_LINEAGE)):
         if row["block_type"] == "table":
@@ -345,55 +336,9 @@ def _batches(
         yield batch
 
 
-def _run_tables(
-    catalog: Catalog,
-    data_dir: Path,
-    run: tuple[SecBronze, datetime],
-    summary: DocumentTablesStageSummary,
+def run_document_tables(
+    catalog: Catalog, context: StageContext, summary: DocumentTablesStageSummary
 ) -> None:
-    tables_table, cells_table = _open_tables(catalog, data_dir)
-    with timed_operation("tables.read_state"):
-        parents, blocks, stored, cells = _read_state(
-            catalog, data_dir, (tables_table, cells_table)
-        )
-    summary.documents_considered = len(parents)
-    summary.table_blocks = sum(len(group) for group in blocks.values())
-    logger.info(
-        "table_blocks_loaded", documents=len(parents), table_blocks=summary.table_blocks
-    )
-
-    with timed_operation("tables.validate", phase="existing_state"):
-        result = classify_documents(parents, blocks, stored, cells)
-    summary.documents_without_tables = result.without_tables
-    summary.documents_skipped = result.skipped
-    for context, reason in result.conflicts:
-        _conflict(summary, reason, **context)
-    logger.info(
-        "table_document_skipped",
-        documents=result.skipped,
-        documents_without_tables=result.without_tables,
-    )
-    if summary.documents_conflicted:
-        return
-    blocks_table, _ = CONTENT_BLOCKS_SPEC.open(catalog, data_dir)
-    resumed = {parent.document_id for parent in result.resumed}
-    candidates = sorted(
-        [*result.new, *result.resumed],
-        key=lambda parent: (parent.filing_date, parent.document_id),
-    )
-    for batch in _batches(candidates, blocks):
-        if not _run_batch(
-            (blocks_table, tables_table, cells_table),
-            batch,
-            resumed,
-            run,
-            summary,
-        ):
-            return
-    summary.status = "completed"
-
-
-def run_document_tables(context: StageContext) -> DocumentTablesStageSummary:
     """Build `sec_filings.document_tables` and `sec_filings.document_table_cells`.
 
     Every `table` content block gets one table row and its cells. Documents
@@ -406,9 +351,45 @@ def run_document_tables(context: StageContext) -> DocumentTablesStageSummary:
     write; earlier batches stay committed.
     """
 
-    summary = DocumentTablesStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_tables(
-            catalog, context.data_dir, (context.bronze, context.processed_at), summary
+    tables_table, cells_table = open_tables(
+        catalog, context.data_dir, DOCUMENT_TABLES_SPEC, DOCUMENT_TABLE_CELLS_SPEC
+    )
+    with timed_operation("tables.read_state"):
+        parents, blocks, stored, cells = _read_state(
+            catalog, context.data_dir, (tables_table, cells_table)
         )
-    return summary
+    summary.documents_considered = len(parents)
+    summary.table_blocks = sum(len(group) for group in blocks.values())
+    logger.info(
+        "table_blocks_loaded", documents=len(parents), table_blocks=summary.table_blocks
+    )
+
+    with timed_operation("tables.validate", phase="existing_state"):
+        result = classify_documents(parents, blocks, stored, cells)
+    summary.documents_without_tables = result.without_tables
+    summary.documents_skipped = result.skipped
+    for fields, reason in result.conflicts:
+        _conflict(summary, reason, **fields)
+    logger.info(
+        "table_document_skipped",
+        documents=result.skipped,
+        documents_without_tables=result.without_tables,
+    )
+    if summary.documents_conflicted:
+        return
+    blocks_table, _ = CONTENT_BLOCKS_SPEC.open(catalog, context.data_dir)
+    resumed = {parent.document_id for parent in result.resumed}
+    candidates = sorted(
+        [*result.new, *result.resumed],
+        key=lambda parent: (parent.filing_date, parent.document_id),
+    )
+    for batch in _batches(candidates, blocks):
+        if not _run_batch(
+            (blocks_table, tables_table, cells_table),
+            batch,
+            resumed,
+            (context.bronze, context.processed_at),
+            summary,
+        ):
+            return
+    summary.status = "completed"

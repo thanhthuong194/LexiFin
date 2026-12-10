@@ -26,7 +26,7 @@ from src.data_pipeline.transforms.graph_rag.resolution import (
     is_edge_claim,
     mention_key,
 )
-from src.data_pipeline.transforms.graph_rag.schema import Layer2Schema, load_schema
+from src.data_pipeline.transforms.graph_rag.schema import Layer2Schema
 
 VERIFIED_P = 0.9
 RULE_P = 0.9
@@ -53,11 +53,11 @@ def build_edges(
     claims: Iterable[Claim],
     mapping: Mapping[str, str],
     *,
-    schema: Layer2Schema | None = None,
+    schema: Layer2Schema,
 ) -> list[dict[str, Any]]:
     """EDGES_SCHEMA rows from the claims and the key -> entity_id mapping."""
 
-    symmetric = {r.name for r in (schema or load_schema()).relations if r.symmetric}
+    symmetric = {r.name for r in schema.relations if r.symmetric}
     groups: dict[tuple[str, str, str], list[tuple[float, Claim]]] = defaultdict(list)
     for claim in claims:
         p = claim_support(claim)

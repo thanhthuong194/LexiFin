@@ -30,12 +30,17 @@ from src.evals.checks import (
     load_company_chunks,
     load_drafts,
     prune_hard_negatives,
-    question_json,
     read_blocks,
     render_report,
     widen_evidence,
 )
-from src.evals.testset import EvalTask, SetManifest, read_jsonl, write_jsonl
+from src.evals.testset import (
+    EvalTask,
+    SetManifest,
+    jsonl_line,
+    read_jsonl,
+    write_jsonl,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -124,7 +129,7 @@ def main() -> int:
     if result.errors:
         print("Questions not written.")
         return 1
-    count = write_jsonl(out, map(question_json, result.questions))
+    count = write_jsonl(out, map(jsonl_line, result.questions))
     print(f"Wrote {count} questions to {out}")
     return 0
 

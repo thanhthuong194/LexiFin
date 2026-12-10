@@ -21,7 +21,6 @@
 
 from __future__ import annotations
 
-import bisect
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -29,7 +28,7 @@ from dataclasses import dataclass
 from src.data_pipeline.contracts.graph_rag.layer2 import ClaimDraft, Mention, Pair
 from src.data_pipeline.transforms.graph_rag.gazetteer import cik_id
 from src.data_pipeline.transforms.graph_rag.inputs import TextUnit
-from src.data_pipeline.transforms.graph_rag.mentions import sentence_starts
+from src.data_pipeline.transforms.graph_rag.mentions import Spans, sentence_starts
 from src.data_pipeline.transforms.graph_rag.schema import Layer2Schema
 
 TEXT_ITEM_TOPICS = frozenset({"risk_factors", "cybersecurity"})
@@ -313,7 +312,7 @@ def signature_claims(unit: TextUnit) -> list[tuple[Pair, ClaimDraft]]:
     """
 
     text = unit.text
-    starts = sentence_starts(text)
+    spans = Spans(unit, sentence_starts(text))
     filer = implicit_filer(unit)
     claims: list[tuple[Pair, ClaimDraft]] = []
     for signer in _signers(text):
@@ -331,17 +330,7 @@ def signature_claims(unit: TextUnit) -> list[tuple[Pair, ClaimDraft]]:
             span = (signer.name_start, signer.name_end)
             if role == "OFFICER_OF" and len(roles) > 1:
                 span = signer.printed or (signer.record_start, signer.name_end)
-            person = Mention(
-                cik=unit.cik,
-                text_sha256=unit.text_sha256,
-                start=span[0],
-                end=span[1],
-                text=text[span[0] : span[1]],
-                node_type="Person",
-                source="ner",
-                score=1.0,
-                sentence=bisect.bisect_right(starts, span[0]) - 1,
-            )
+            person = spans.mention(span, "Person", "ner")
             pair = Pair(
                 cik=unit.cik,
                 text_sha256=unit.text_sha256,

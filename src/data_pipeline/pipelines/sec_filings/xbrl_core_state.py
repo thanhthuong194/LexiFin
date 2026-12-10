@@ -10,12 +10,11 @@ from src.data_pipeline.contracts.sec_filings.documents import DocumentRecord
 from src.data_pipeline.contracts.sec_filings.filings import FilingRecord
 from src.data_pipeline.contracts.sec_filings.xbrl_core import XbrlInstanceRecord
 from src.data_pipeline.quality.sec_filings.xbrl_core import instance_problem
+from src.data_pipeline.storage.iceberg import StoredRows
 from src.data_pipeline.storage.sec_filings.tables import (
     XBRL_CONTEXTS_TABLE,
     XBRL_UNITS_TABLE,
 )
-
-StoredRows = Mapping[str, Sequence[dict[str, Any]]]
 
 
 @dataclass

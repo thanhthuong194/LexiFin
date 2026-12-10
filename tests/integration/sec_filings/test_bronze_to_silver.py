@@ -5,7 +5,7 @@ import json
 import shutil
 import sys
 from collections import Counter
-from dataclasses import asdict, fields, replace
+from dataclasses import asdict, fields
 from datetime import date, datetime
 from pathlib import Path
 
@@ -1747,7 +1747,7 @@ def test_a_worker_process_reports_a_cache_miss_against_its_own_instance(
     _write_dei_filing(tmp_path, write_sec_filing)
 
     result = run_sec_filings_silver(
-        tmp_path, taxonomy=replace(_settings(tmp_path), workers=2)
+        tmp_path, taxonomy=ProcessorSettings(tmp_path / "_cache" / "arelle", workers=2)
     )
 
     assert result.xbrl_facts is not None
@@ -1963,14 +1963,6 @@ STANDARD_LINK = "http://www.xbrl.org/2003/role/link"
 
 def _enrichment_snapshots(data_dir: Path) -> tuple[int | None, int | None]:
     return _snapshot(data_dir, DIMENSIONS), _snapshot(data_dir, FOOTNOTES)
-
-
-def _settings(data_dir: Path) -> ProcessorSettings:
-    return ProcessorSettings(
-        cache_dir=data_dir / "_cache" / "arelle",
-        allow_network=False,
-        http_user_agent=None,
-    )
 
 
 def _assert_fixture_dimensions(data_dir: Path) -> None:

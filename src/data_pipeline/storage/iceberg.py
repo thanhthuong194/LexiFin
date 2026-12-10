@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from itertools import count
@@ -49,12 +49,6 @@ def silver_catalog_paths(data_dir: Path) -> tuple[Path, Path]:
     """Return the Silver catalog database and default warehouse under `data_dir`."""
 
     return data_dir / "_catalog" / "silver.db", data_dir / "silver"
-
-
-def gold_catalog_paths(data_dir: Path) -> tuple[Path, Path]:
-    """Return the Gold catalog database and default warehouse under `data_dir`."""
-
-    return data_dir / "_catalog" / "gold.db", data_dir / "gold"
 
 
 def _open_catalog(name: str, paths: tuple[Path, Path]) -> SqlCatalog:
@@ -112,14 +106,18 @@ def open_gold_catalog(data_dir: Path) -> SqlCatalog:
     touches the Silver catalog. Warehouse: `<data_dir>/gold`.
     """
 
-    return _open_catalog(GOLD_CATALOG_NAME, gold_catalog_paths(data_dir))
+    return _open_catalog(
+        GOLD_CATALOG_NAME, (data_dir / "_catalog" / "gold.db", data_dir / "gold")
+    )
 
 
 def open_gold_catalog_read_only(data_dir: Path) -> SqlCatalog:
     """Open the existing Gold catalog read-only (see `open_silver_catalog_read_only`)."""
 
     return _open_catalog_read_only(
-        GOLD_CATALOG_NAME, "Gold", gold_catalog_paths(data_dir)
+        GOLD_CATALOG_NAME,
+        "Gold",
+        (data_dir / "_catalog" / "gold.db", data_dir / "gold"),
     )
 
 
@@ -196,53 +194,6 @@ def table_rules_version(table: Table) -> int:
     return int(table.properties.get(RULES_VERSION_PROPERTY, "1"))
 
 
-def table_definition_problem(
-    table: Table,
-    arrow_schema: pa.Schema,
-    partition_by: Sequence[PartitionColumn],
-    rules_version: int,
-) -> str | None:
-    """Describe how a table's schema, partition spec or rules version differs
-    from its definition.
-
-    The schema must equal the contract's field for field (ID in column order,
-    name, type, nullability); the partition fields must be exactly the
-    contract's; the rows must have been built with `rules_version`. Returns
-    None when all match.
-    """
-
-    schema = _iceberg_schema(arrow_schema)
-    if table.schema() != schema:
-        expected = [_describe_field(field) for field in schema.fields]
-        actual = [_describe_field(field) for field in table.schema().fields]
-        if expected == actual:
-            return "schema differs from contract in its identifier fields"
-        position = next(
-            (
-                i
-                for i, pair in enumerate(zip(expected, actual, strict=False))
-                if pair[0] != pair[1]
-            ),
-            min(len(expected), len(actual)),
-        )
-        return (
-            f"schema differs from contract at column {position + 1}: expected "
-            f"{expected[position] if position < len(expected) else 'no column'}, "
-            f"found {actual[position] if position < len(actual) else 'no column'}"
-        )
-    spec = _partition_spec(schema, partition_by)
-    if table.spec().fields != spec.fields:
-        return f"partition spec differs: expected {spec}, found {table.spec()}"
-    stored = table_rules_version(table)
-    if stored != rules_version:
-        # Appending would mix rows of two rule sets in one table.
-        return (
-            f"rows were built with rules version {stored}, the code builds "
-            f"version {rules_version}: rebuild the table under control"
-        )
-    return None
-
-
 @dataclass(frozen=True)
 class SilverTableSpec:
     """A Silver table's identifier, contract schema, hidden partitioning and
@@ -291,11 +242,51 @@ class SilverTableSpec:
         return table, False
 
     def definition_problem(self, table: Table) -> str | None:
-        """How a loaded table differs from this definition, or None."""
+        """How a loaded table differs from this definition, or None.
 
-        return table_definition_problem(
-            table, self.arrow_schema, self.partition_by, self.rules_version
-        )
+        The schema must equal the contract's field for field (ID in column
+        order, name, type, nullability); the partition fields must be exactly
+        the contract's; the rows must have been built with `rules_version`.
+        """
+
+        schema = _iceberg_schema(self.arrow_schema)
+        if table.schema() != schema:
+            expected = [_describe_field(field) for field in schema.fields]
+            actual = [_describe_field(field) for field in table.schema().fields]
+            if expected == actual:
+                return "schema differs from contract in its identifier fields"
+            position = next(
+                (
+                    i
+                    for i, pair in enumerate(zip(expected, actual, strict=False))
+                    if pair[0] != pair[1]
+                ),
+                min(len(expected), len(actual)),
+            )
+            return (
+                f"schema differs from contract at column {position + 1}: expected "
+                f"{expected[position] if position < len(expected) else 'no column'}, "
+                f"found {actual[position] if position < len(actual) else 'no column'}"
+            )
+        spec = _partition_spec(schema, self.partition_by)
+        if table.spec().fields != spec.fields:
+            return f"partition spec differs: expected {spec}, found {table.spec()}"
+        stored = table_rules_version(table)
+        if stored != self.rules_version:
+            # Appending would mix rows of two rule sets in one table.
+            return (
+                f"rows were built with rules version {stored}, the code builds "
+                f"version {self.rules_version}: rebuild the table under control"
+            )
+        return None
+
+
+def open_tables(
+    catalog: Catalog, data_dir: Path, *specs: SilverTableSpec
+) -> tuple[Table, ...]:
+    """Open (creating if needed) each of `specs`, in order (see `SilverTableSpec.open`)."""
+
+    return tuple(spec.open(catalog, data_dir)[0] for spec in specs)
 
 
 def current_snapshot_id(table: Table) -> int | None:
@@ -689,6 +680,10 @@ def read_rows_in(
         if matching.num_rows:
             found.extend(matching.to_pylist())
     return found
+
+
+# Stored rows grouped by a parent key, as `read_groups_in` returns them.
+StoredRows = Mapping[str, Sequence[dict[str, Any]]]
 
 
 def read_groups_in(

@@ -23,7 +23,6 @@ from src.data_pipeline.transforms.sec_filings.xbrl_sources import (
     parse_xbrl_source,
 )
 
-StoredRows = Mapping[str, Sequence[dict[str, Any]]]
 # A document without these elements declares no fact-footnote relationship.
 _FOOTNOTE_MARKUP = (
     f"{{{INLINE_XBRL}}}relationship",

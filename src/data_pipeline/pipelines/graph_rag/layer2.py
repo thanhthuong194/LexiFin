@@ -30,6 +30,7 @@ from src.data_pipeline.pipelines.graph_rag.layer1 import register_tables
 from src.data_pipeline.storage.graph_rag.tables import (
     CLAIMS,
     LAYER2_REBUILT,
+    LAYER2_TABLES,
     replace_tables,
 )
 from src.data_pipeline.storage.iceberg import (
@@ -258,9 +259,7 @@ def claim_rows(
         "section_topic": unit.section_topic,
         "extractor_version": version,
     }
-    if pair.item == "pair":
-        return [{**base, "claim_id": pair.pair_id}]
-    if not draft.risk_codes:
+    if pair.item == "pair" or not draft.risk_codes:
         return [{**base, "claim_id": pair.pair_id}]
     return [
         {
@@ -375,14 +374,6 @@ def _append_claims(gold_dir: Path, rows: Sequence[Mapping[str, Any]]) -> None:
     with open_gold_catalog(gold_dir) as catalog:
         table, _ = CLAIMS.spec.open(catalog, gold_dir)
         table.append(pa.Table.from_pylist(list(rows), schema=CLAIMS.spec.arrow_schema))
-
-
-def _replace(gold_dir: Path, tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> None:
-    data = {
-        t.name: pa.Table.from_pylist(list(tables[t.name]), schema=t.spec.arrow_schema)
-        for t in LAYER2_REBUILT
-    }
-    replace_tables(gold_dir, LAYER2_REBUILT, data)
 
 
 TOO_LARGE = 413  # HTTP status of a request over the provider's size limit
@@ -505,7 +496,11 @@ def rebuild_graph(
         "entity_aliases": resolution.aliases,
         "edges": build_edges(claims, resolution.mapping, schema=schema),
     }
-    _replace(gold_dir, tables)
+    data = {
+        t.name: pa.Table.from_pylist(tables[t.name], schema=t.spec.arrow_schema)
+        for t in LAYER2_REBUILT
+    }
+    replace_tables(gold_dir, LAYER2_REBUILT, data)
     return tables
 
 
@@ -514,7 +509,7 @@ def stored_tables(gold_dir: Path) -> dict[str, list[dict[str, Any]]]:
 
     tables: dict[str, list[dict[str, Any]]] = {}
     with open_gold_catalog(gold_dir) as catalog:
-        for spec, name in ((t.spec, t.name) for t in (CLAIMS, *LAYER2_REBUILT)):
+        for spec, name in ((t.spec, t.name) for t in LAYER2_TABLES):
             tables[name] = (
                 [
                     r

@@ -37,7 +37,7 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_facts_state import (
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     append_verified,
-    open_silver_catalog,
+    open_tables,
     scan_batches,
     summarize_groups,
     verify_written_groups,
@@ -262,19 +262,25 @@ def _run_batch(
     return True
 
 
-def _run_facts(
-    catalog: Catalog,
-    dirs: tuple[Path, SecBronze],
-    settings: ProcessorSettings,
-    processed_at: datetime,
-    summary: XbrlFactsStageSummary,
+def run_xbrl_facts(
+    catalog: Catalog, context: StageContext, summary: XbrlFactsStageSummary
 ) -> None:
-    data_dir, bronze = dirs
-    tables = {}
-    for spec in (XBRL_CONCEPTS_SPEC, XBRL_FACTS_SPEC):
-        identifier = spec.identifier
-        tables[identifier], _ = spec.open(catalog, data_dir)
-    concepts_table, facts_table = tables[XBRL_CONCEPTS_TABLE], tables[XBRL_FACTS_TABLE]
+    """Build `xbrl_concepts` and `xbrl_facts` from the stored XBRL instances.
+
+    Instances whose fact group is complete are skipped without loading XBRL.
+    Every other instance is loaded with its DTS by the XBRL processor from
+    its verified source documents; its concepts and fact occurrences must
+    agree with the XBRL core rows. Stored fact groups are judged by their
+    summaries; any conflict rejects the run before the first write. Instances
+    are loaded and committed in batches of INSTANCES_PER_COMMIT: new concepts,
+    then facts, appended and re-read. A failure, conflict or missing taxonomy
+    rejects its batch; earlier batches stay committed.
+    """
+
+    data_dir = context.data_dir
+    concepts_table, facts_table = open_tables(
+        catalog, data_dir, XBRL_CONCEPTS_SPEC, XBRL_FACTS_SPEC
+    )
     with timed_operation("xbrl_facts.read_parents"):
         records, sources = read_instances_with_sources(catalog, data_dir)
         instances = {record.instance_id: record for record in records}
@@ -282,9 +288,9 @@ def _run_facts(
         run = _Run(
             catalog,
             data_dir,
-            bronze,
-            settings,
-            processed_at,
+            context.bronze,
+            context.taxonomy,
+            context.processed_at,
             instances,
             sources,
             read_concept_hashes(concepts_table),
@@ -300,8 +306,8 @@ def _run_facts(
     ordered = sorted(instances.values(), key=lambda i: (i.filing_id, i.instance_id))
     with timed_operation("xbrl_facts.validate", phase="existing_state"):
         plan = classify_instances(ordered, sources, stored_facts)
-    for context, reason in plan.conflicts:
-        logger.error("xbrl_instance_facts_conflict", reason=reason, **context)
+    for fields, reason in plan.conflicts:
+        logger.error("xbrl_instance_facts_conflict", reason=reason, **fields)
     summary.instances_skipped = plan.skipped
     summary.instances_conflicted = len(plan.conflicts)
     logger.info("xbrl_instance_facts_skipped", instances=plan.skipped)
@@ -316,28 +322,3 @@ def _run_facts(
         len(run.concept_hashes) - stored_concepts
     )
     summary.status = "completed"
-
-
-def run_xbrl_facts(context: StageContext) -> XbrlFactsStageSummary:
-    """Build `xbrl_concepts` and `xbrl_facts` from the stored XBRL instances.
-
-    Instances whose fact group is complete are skipped without loading XBRL.
-    Every other instance is loaded with its DTS by the XBRL processor from
-    its verified source documents; its concepts and fact occurrences must
-    agree with the XBRL core rows. Stored fact groups are judged by their
-    summaries; any conflict rejects the run before the first write. Instances
-    are loaded and committed in batches of INSTANCES_PER_COMMIT: new concepts,
-    then facts, appended and re-read. A failure, conflict or missing taxonomy
-    rejects its batch; earlier batches stay committed.
-    """
-
-    summary = XbrlFactsStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_facts(
-            catalog,
-            (context.data_dir, context.bronze),
-            context.taxonomy,
-            context.processed_at,
-            summary,
-        )
-    return summary

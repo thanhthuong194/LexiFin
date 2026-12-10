@@ -300,6 +300,34 @@ def hash_split(seed: int, task_id: str) -> Split:
     return "dev" if int.from_bytes(digest) < int(DEV_SHARE * 2**256) else "test"
 
 
+# Fields added for v2, left out of a task's or question's JSON at their
+# defaults so v1.x `tasks.jsonl`/`questions.jsonl` stay byte-identical.
+V2_FIELDS = ("computed", "tags", "hard_negative_chunks", "split")
+V2_COMPANY_FIELDS = ("former_names", "sector")
+
+
+def jsonl_line(model: EvalTask | EvalQuestion) -> str:
+    """A task's or question's JSON line without v2 fields at their defaults."""
+
+    defaults = type(model).model_fields
+    exclude: dict[str, bool | dict[int, set[str]]] = {
+        name: True
+        for name in V2_FIELDS
+        if getattr(model, name) == defaults[name].get_default()
+    }
+    unset = {
+        index: {
+            name
+            for name in V2_COMPANY_FIELDS
+            if getattr(company, name) == CompanyRef.model_fields[name].get_default()
+        }
+        for index, company in enumerate(model.companies)
+    }
+    if any(unset.values()):
+        exclude["companies"] = {i: names for i, names in unset.items() if names}
+    return model.model_dump_json(exclude=exclude)
+
+
 def read_jsonl[M: BaseModel](path: Path, model: type[M]) -> list[M]:
     with path.open(encoding="utf-8") as handle:
         return [model.model_validate_json(line) for line in handle if line.strip()]

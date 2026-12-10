@@ -78,16 +78,6 @@ def _changed_files(
     }
 
 
-def _append_entries(
-    manifest_path: Path,
-    entries: list[FilingManifestEntry],
-) -> None:
-    if not entries:
-        return
-    with timed_operation("manifest.write", entries=len(entries)):
-        append_jsonl_many(manifest_path, entries)
-
-
 @dataclass(frozen=True)
 class SecSyncContext:
     """Run-wide inputs shared by every company sync."""
@@ -372,7 +362,9 @@ def _sync_form(
         for directory in directories
         if (entry := _record_accession(directory, scan, context, progress)) is not None
     ]
-    _append_entries(context.manifest_path, new_entries)
+    if new_entries:
+        with timed_operation("manifest.write", entries=len(new_entries)):
+            append_jsonl_many(context.manifest_path, new_entries)
     progress.manifest.extend(new_entries)
 
 

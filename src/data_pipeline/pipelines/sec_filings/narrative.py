@@ -4,7 +4,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import batched
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
@@ -31,10 +30,11 @@ from src.data_pipeline.quality.sec_filings.narrative import (
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     GroupSummary,
+    StoredRows,
     append_verified,
     filing_dates_filter,
     group_difference,
-    open_silver_catalog,
+    open_tables,
     read_groups_in,
     summarize_groups,
 )
@@ -70,8 +70,6 @@ if TYPE_CHECKING:
 DOCUMENTS_PER_COMMIT = 200
 # Columns every row of a document's groups repeats from the document.
 _LINEAGE_COLUMNS = ("filing_id", "filing_date", "source_document_sha256")
-
-StoredRows = Mapping[str, Sequence[dict[str, Any]]]
 
 
 @dataclass
@@ -453,26 +451,27 @@ def _run_batch(run: _Run, batch: Sequence[DocumentRecord], resumed: set[str]) ->
     return True
 
 
-def _open_tables(catalog: Catalog, data_dir: Path) -> tuple[Table, Table]:
-    sections_table, _ = SECTIONS_SPEC.open(catalog, data_dir)
-    blocks_table, _ = CONTENT_BLOCKS_SPEC.open(catalog, data_dir)
-    return sections_table, blocks_table
-
-
-def _run_narrative(
-    catalog: Catalog,
-    data_dir: Path,
-    run_inputs: tuple[SecBronze, datetime],
-    summary: NarrativeStageSummary,
+def run_narrative(
+    catalog: Catalog, context: StageContext, summary: NarrativeStageSummary
 ) -> None:
-    bronze, processed_at = run_inputs
-    documents_table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
-    sections_table, blocks_table = _open_tables(catalog, data_dir)
+    """Build `sec_filings.sections` and `sec_filings.content_blocks` together.
+
+    Every narrative document of `sec_filings.documents` (primary HTML and
+    EX-99 HTML exhibits, `is_narrative_document`) is classified
+    against summaries of both tables before any parsing; any conflict
+    rejects the run before the first write. Documents to build are parsed,
+    validated and committed in batches of DOCUMENTS_PER_COMMIT: sections
+    first, verified, then blocks, so a failed blocks commit is resumed by the
+    next run. An invalid document rejects its batch before that batch's first
+    write; earlier batches stay committed and are skipped by the next run.
+    """
+
+    documents_table, _ = DOCUMENTS_SPEC.open(catalog, context.data_dir)
+    sections_table, blocks_table = open_tables(
+        catalog, context.data_dir, SECTIONS_SPEC, CONTENT_BLOCKS_SPEC
+    )
     with timed_operation("narrative.read"):
-        parents = sorted(
-            read_narrative_documents(documents_table),
-            key=lambda parent: (parent.filing_date, parent.document_id),
-        )
+        parents = read_narrative_documents(documents_table)
         stored_sections = summarize_groups(
             sections_table,
             "document_id",
@@ -494,30 +493,11 @@ def _run_narrative(
         plan = _classify(parents, stored_sections, stored_blocks, summary)
     if summary.documents_conflicted:
         return
-    run = _Run(sections_table, blocks_table, bronze, processed_at, summary)
+    run = _Run(
+        sections_table, blocks_table, context.bronze, context.processed_at, summary
+    )
     resumed = {parent.document_id for parent in plan.resumed}
     for batch in batched(plan.candidates, DOCUMENTS_PER_COMMIT, strict=False):
         if not _run_batch(run, batch, resumed):
             return
     summary.status = "completed"
-
-
-def run_narrative(context: StageContext) -> NarrativeStageSummary:
-    """Build `sec_filings.sections` and `sec_filings.content_blocks` together.
-
-    Every narrative document of `sec_filings.documents` (primary HTML and
-    EX-99 HTML exhibits, `is_narrative_document`) is classified
-    against summaries of both tables before any parsing; any conflict
-    rejects the run before the first write. Documents to build are parsed,
-    validated and committed in batches of DOCUMENTS_PER_COMMIT: sections
-    first, verified, then blocks, so a failed blocks commit is resumed by the
-    next run. An invalid document rejects its batch before that batch's first
-    write; earlier batches stay committed and are skipped by the next run.
-    """
-
-    summary = NarrativeStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_narrative(
-            catalog, context.data_dir, (context.bronze, context.processed_at), summary
-        )
-    return summary

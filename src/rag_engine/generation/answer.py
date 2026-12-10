@@ -73,12 +73,12 @@ def passage_header(number: int, passage: Passage) -> str:
     return f"[{number}] " + " | ".join(f for f in fields if f)
 
 
-def format_passages(passages: Sequence[Passage], numbers: Sequence[int]) -> str:
-    """Passages under their header, each numbered as given."""
+def format_passages(passages: Sequence[Passage]) -> str:
+    """Passages under their header, numbered from 1."""
 
     return "\n\n".join(
         f"{passage_header(n, p)}\n{p.context}\n{p.text}"
-        for n, p in zip(numbers, passages, strict=True)
+        for n, p in enumerate(passages, start=1)
     )
 
 
@@ -106,8 +106,7 @@ def system_prompt(language: str) -> str:
 
 
 def user_prompt(question: str, passages: Sequence[Passage]) -> str:
-    numbers = range(1, len(passages) + 1)
-    return f"Passages:\n\n{format_passages(passages, numbers)}\n\nQuestion: {question}"
+    return f"Passages:\n\n{format_passages(passages)}\n\nQuestion: {question}"
 
 
 def _numbers(listed: str) -> list[int] | None:

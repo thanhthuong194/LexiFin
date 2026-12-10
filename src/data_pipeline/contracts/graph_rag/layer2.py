@@ -14,6 +14,8 @@ from typing import Literal
 
 import pyarrow as pa
 
+from src.data_pipeline.contracts.graph_rag.layer1 import _field
+
 MentionSource = Literal["gazetteer", "ner", "filer"]
 Verdict = Literal["relation", "other", "none", "rejected"]
 
@@ -83,10 +85,6 @@ class ClaimDraft:
     verified: bool | None = None
     verify_reason: str | None = None
     reject_reason: str | None = None
-
-
-def _field(name: str, kind: pa.DataType, *, nullable: bool = False) -> pa.Field:
-    return pa.field(name, kind, nullable=nullable)
 
 
 _TEXTS = pa.list_(pa.string())

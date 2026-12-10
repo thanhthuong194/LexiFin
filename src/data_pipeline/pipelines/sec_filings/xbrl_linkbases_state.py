@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 from pyiceberg.table import Table
 
@@ -16,7 +15,6 @@ from src.data_pipeline.contracts.sec_filings.xbrl_networks import XbrlNetworkRec
 from src.data_pipeline.quality.sec_filings.xbrl_core import instance_problem
 from src.data_pipeline.storage.iceberg import GroupSummary, read_rows_in
 
-StoredRows = Mapping[str, Sequence[dict[str, Any]]]
 # Label columns compared with a stored label of the same ID.
 LABEL_PAYLOAD = tuple(
     name

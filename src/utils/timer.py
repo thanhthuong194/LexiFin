@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import inspect
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from functools import wraps
 from time import perf_counter_ns
 from typing import Any, TypeVar
 
@@ -22,27 +20,14 @@ def _elapsed_ms(start_ns: int) -> float:
 
 
 @contextmanager
-def timed_operation(
-    operation: str,
-    **fields: Any,
-) -> Iterator[None]:
+def timed_operation(operation: str, **fields: Any) -> Iterator[None]:
     """Measure and log a block of code."""
 
     start_ns = perf_counter_ns()
-
-    base_fields = {
-        **fields,
-        "operation": operation,
-    }
-
-    logger.info(
-        "operation_started",
-        **base_fields,
-    )
-
+    base_fields = {**fields, "operation": operation}
+    logger.info("operation_started", **base_fields)
     try:
         yield
-
     except Exception as error:
         failure_fields = {
             **base_fields,
@@ -50,25 +35,14 @@ def timed_operation(
             "duration_ms": _elapsed_ms(start_ns),
             "error_type": type(error).__name__,
         }
-
-        logger.exception(
-            "operation_failed",
-            **failure_fields,
-        )
-
+        logger.exception("operation_failed", **failure_fields)
         raise
-
-    else:
-        success_fields = {
-            **base_fields,
-            "status": "success",
-            "duration_ms": _elapsed_ms(start_ns),
-        }
-
-        logger.info(
-            "operation_completed",
-            **success_fields,
-        )
+    logger.info(
+        "operation_completed",
+        **base_fields,
+        status="success",
+        duration_ms=_elapsed_ms(start_ns),
+    )
 
 
 class PhaseDurations:
@@ -92,48 +66,3 @@ class PhaseDurations:
         return {
             f"{phase}_ms": ns // 1_000_000 for phase, ns in self._elapsed_ns.items()
         }
-
-
-def timed(
-    operation: str,
-    **fields: Any,
-) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Measure and log a synchronous or asynchronous function."""
-
-    def decorator(
-        function: Callable[..., Any],
-    ) -> Callable[..., Any]:
-        function_fields = {
-            "function": (f"{function.__module__}.{function.__qualname__}"),
-            **fields,
-        }
-
-        if inspect.iscoroutinefunction(function):
-
-            @wraps(function)
-            async def async_wrapper(
-                *args: Any,
-                **kwargs: Any,
-            ) -> Any:
-                with timed_operation(
-                    operation,
-                    **function_fields,
-                ):
-                    return await function(*args, **kwargs)
-
-            return async_wrapper
-
-        @wraps(function)
-        def sync_wrapper(
-            *args: Any,
-            **kwargs: Any,
-        ) -> Any:
-            with timed_operation(
-                operation,
-                **function_fields,
-            ):
-                return function(*args, **kwargs)
-
-        return sync_wrapper
-
-    return decorator

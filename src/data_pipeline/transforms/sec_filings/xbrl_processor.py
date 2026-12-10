@@ -78,8 +78,8 @@ class ProcessorSettings:
     """
 
     cache_dir: Path
-    allow_network: bool
-    http_user_agent: str | None
+    allow_network: bool = False
+    http_user_agent: str | None = None
     workers: int = 1
     instance_cache_dir: Path | None = None
 

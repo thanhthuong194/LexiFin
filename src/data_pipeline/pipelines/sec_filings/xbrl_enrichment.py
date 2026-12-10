@@ -39,7 +39,7 @@ from src.data_pipeline.storage.iceberg import (
     append_verified,
     count_groups,
     iter_rows,
-    open_silver_catalog,
+    open_tables,
     read_groups_in,
     summarize_groups,
     verify_written_groups,
@@ -308,27 +308,34 @@ def _run_batch(
     return True
 
 
-def _run_enrichment(
-    catalog: Catalog,
-    dirs: tuple[Path, SecBronze],
-    settings: ProcessorSettings,
-    processed_at: datetime,
-    summary: XbrlEnrichmentStageSummary,
+def run_xbrl_enrichment(
+    catalog: Catalog, context: StageContext, summary: XbrlEnrichmentStageSummary
 ) -> None:
-    data_dir, bronze = dirs
-    tables = {}
-    for spec in (XBRL_DIMENSIONS_SPEC, XBRL_FACT_FOOTNOTES_SPEC):
-        identifier = spec.identifier
-        tables[identifier], _ = spec.open(catalog, data_dir)
-    own = (tables[XBRL_DIMENSIONS_TABLE], tables[XBRL_FACT_FOOTNOTES_TABLE])
+    """Build `xbrl_dimensions` and `xbrl_fact_footnotes` from the stored XBRL rows.
+
+    Instances whose rows are complete in both tables (or that declare no
+    footnote and report no dimension) are skipped without loading XBRL.
+    Every other instance is loaded once with its DTS; its contexts and facts
+    must match the stored rows. Stored groups are judged by their summaries;
+    any conflict rejects the run before the first write. Instances are loaded
+    and committed in batches of INSTANCES_PER_COMMIT: dimensions, then
+    footnote relationships, appended and re-read. A conflict or failure
+    rejects its batch; earlier batches stay committed.
+    """
+
+    data_dir = context.data_dir
+    dimensions_table, footnotes_table = open_tables(
+        catalog, data_dir, XBRL_DIMENSIONS_SPEC, XBRL_FACT_FOOTNOTES_SPEC
+    )
+    own = (dimensions_table, footnotes_table)
     with timed_operation("xbrl_enrichment.read_parents"):
         instances, sources, stored = _read_state(catalog, data_dir, own)
         run = _Run(
             catalog,
             data_dir,
-            bronze,
-            settings,
-            processed_at,
+            context.bronze,
+            context.taxonomy,
+            context.processed_at,
             sources,
             set(read_concept_hashes(XBRL_CONCEPTS_SPEC.open(catalog, data_dir)[0])),
         )
@@ -343,8 +350,8 @@ def _run_enrichment(
     with timed_operation("xbrl_enrichment.validate", phase="existing_state"):
         plan = classify_instances(instances, sources, stored)
         candidates = [s for s in plan.states if not _is_complete(s, run)]
-    for context, reason in plan.conflicts:
-        logger.error("xbrl_enrichment_instance_conflict", reason=reason, **context)
+    for fields, reason in plan.conflicts:
+        logger.error("xbrl_enrichment_instance_conflict", reason=reason, **fields)
     summary.instances_conflicted = len(plan.conflicts)
     summary.instances_skipped = len(plan.states) - len(candidates)
     logger.info("xbrl_enrichment_instance_skipped", instances=summary.instances_skipped)
@@ -358,28 +365,3 @@ def _run_enrichment(
     )
     logger.info("xbrl_enrichment_instance_resumed", instances=summary.instances_resumed)
     summary.status = "completed"
-
-
-def run_xbrl_enrichment(context: StageContext) -> XbrlEnrichmentStageSummary:
-    """Build `xbrl_dimensions` and `xbrl_fact_footnotes` from the stored XBRL rows.
-
-    Instances whose rows are complete in both tables (or that declare no
-    footnote and report no dimension) are skipped without loading XBRL.
-    Every other instance is loaded once with its DTS; its contexts and facts
-    must match the stored rows. Stored groups are judged by their summaries;
-    any conflict rejects the run before the first write. Instances are loaded
-    and committed in batches of INSTANCES_PER_COMMIT: dimensions, then
-    footnote relationships, appended and re-read. A conflict or failure
-    rejects its batch; earlier batches stay committed.
-    """
-
-    summary = XbrlEnrichmentStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_enrichment(
-            catalog,
-            (context.data_dir, context.bronze),
-            context.taxonomy,
-            context.processed_at,
-            summary,
-        )
-    return summary

@@ -588,12 +588,6 @@ def gold_tables(con: duckdb.DuckDBPyConnection) -> dict[str, pa.Table]:
     return tables
 
 
-def write_gold(gold_dir: Path, tables: dict[str, pa.Table]) -> None:
-    """Replace every layer-1 Gold table with the given rows."""
-
-    replace_tables(gold_dir, LAYER1_TABLES, tables)
-
-
 @dataclass(frozen=True)
 class Layer1Summary:
     rows: dict[str, int]
@@ -611,6 +605,6 @@ def build_layer1(
     seconds = run_steps(con)
     tables = gold_tables(con)
     started = perf_counter()
-    write_gold(gold_dir, tables)
+    replace_tables(gold_dir, LAYER1_TABLES, tables)
     seconds["write_gold"] = round(perf_counter() - started, 1)
     return Layer1Summary({name: t.num_rows for name, t in tables.items()}, seconds)

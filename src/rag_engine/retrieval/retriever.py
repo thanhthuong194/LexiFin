@@ -56,6 +56,7 @@ from src.rag_engine.retrieval.search import (
     HybridQuery,
     SearchFilter,
     Window,
+    first_payload,
     hybrid_search,
     period_windows,
     qdrant_filter,
@@ -365,9 +366,10 @@ class Retriever:
         by then, counting the quarters since its period end (a 10-K ends
         its year)."""
 
-        points, _ = self.client.scroll(
+        payload = first_payload(
+            self.client,
             target.collection,
-            scroll_filter=models.Filter(
+            models.Filter(
                 must=[
                     models.FieldCondition(
                         key="cik", match=models.MatchValue(value=cik)
@@ -380,11 +382,9 @@ class Retriever:
                     ),
                 ]
             ),
-            order_by=models.OrderBy(key="filing_date", direction=models.Direction.DESC),
-            limit=1,
-            with_payload=["fiscal_year", "fiscal_period", "period_end_date"],
+            ["fiscal_year", "fiscal_period", "period_end_date"],
+            models.OrderBy(key="filing_date", direction=models.Direction.DESC),
         )
-        payload = points[0].payload if points else None
         if not payload or not payload.get("fiscal_year"):
             return None
         quarter = _QUARTER_INDEX.get(str(payload.get("fiscal_period")))
@@ -582,19 +582,15 @@ class Retriever:
                     key="section_topic", match=models.MatchValue(value="ex99")
                 )
             )
-            points, _ = self.client.scroll(
+            payload = first_payload(
+                self.client,
                 target.collection,
-                scroll_filter=models.Filter(must=must),
-                order_by=models.OrderBy(
-                    key="filing_date", direction=models.Direction.DESC
-                ),
-                limit=1,
-                with_payload=["filing_date"],
+                models.Filter(must=must),
+                ["filing_date"],
+                models.OrderBy(key="filing_date", direction=models.Direction.DESC),
             )
-            if points and points[0].payload:
-                found.append(
-                    date.fromisoformat(str(points[0].payload["filing_date"])[:10])
-                )
+            if payload:
+                found.append(date.fromisoformat(str(payload["filing_date"])[:10]))
         return min(found) if found else None
 
     def _search(
@@ -602,8 +598,7 @@ class Retriever:
     ) -> tuple[list[Hit], str | None, bool, SearchFilter]:
         target, ladder = search.target, search.ladder
         sparse = query_vector(search.text)
-        hits: list[Hit] = []
-        for step, scope in enumerate(ladder):
+        for step, scope in enumerate(ladder):  # never empty
             hits = hybrid_search(
                 self.client,
                 target.collection,
@@ -618,16 +613,16 @@ class Retriever:
                 ),
             )
             if len(hits) >= self.settings.min_results or step == len(ladder) - 1:
-                kept = scope.has_period or not ladder[0].has_period
-                if step == 0:
-                    return hits, None, kept, scope
-                dropped = _dropped(ladder[0], scope)
-                note = (
-                    f"{target.profile.name} {','.join(scope.ciks) or 'all'}: "
-                    f"{dropped} filter dropped ({len(hits)} chunks)"
-                )
-                return hits, note, kept, scope
-        return hits, None, True, ladder[-1]
+                break
+        kept = scope.has_period or not ladder[0].has_period
+        if step == 0:
+            return hits, None, kept, scope
+        dropped = _dropped(ladder[0], scope)
+        note = (
+            f"{target.profile.name} {','.join(scope.ciks) or 'all'}: "
+            f"{dropped} filter dropped ({len(hits)} chunks)"
+        )
+        return hits, note, kept, scope
 
     def _rerank(
         self, plan: QueryPlan, candidates: list[Candidate], notes: list[str]
@@ -712,7 +707,7 @@ class Retriever:
         )
         scored = [c.final_score for c in candidates if c.rerank_score is not None]
         scores = scored or [c.final_score for c in candidates]
-        if not scores or weight <= 0:
+        if weight <= 0:
             return candidates
         bonus = (
             _closeness(candidates, plan.fiscal_years, rule)
@@ -847,8 +842,8 @@ def _select(
     candidates: list[Candidate],
     top_k: int,
     ciks: list[str],
-    years: Sequence[int] = (),
-    rule: YearRule | None = None,
+    years: Sequence[int],
+    rule: YearRule,
 ) -> list[Candidate]:
     """Best `top_k`; when several companies are compared (else several
     years asked), each company (year) first gets `top_k // n` of its own best
@@ -863,7 +858,7 @@ def _select(
         groups = list(years)
 
         def key(c: Candidate) -> object:
-            return _year_of(c, rule or YearRule())
+            return _year_of(c, rule)
     else:
         return candidates[:top_k]
     share = max(top_k // len(groups), 1)

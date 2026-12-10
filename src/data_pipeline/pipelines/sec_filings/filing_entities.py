@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
@@ -18,7 +17,6 @@ from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     append_verified,
     group_difference,
-    open_silver_catalog,
 )
 from src.data_pipeline.storage.sec_filings.readers import (
     read_filing_entity_groups,
@@ -169,24 +167,26 @@ def _verify_stored_groups(table: Table, parsed: EntityGroups) -> None:
             raise ValueError(f"Entities of {filing_id} after commit: {conflict}")
 
 
-def _run_filing_entities(
-    catalog: Catalog,
-    data_dir: Path,
-    bronze: SecBronze,
-    processed_at: datetime,
-    summary: FilingEntitiesStageSummary,
+def run_filing_entities(
+    catalog: Catalog, context: StageContext, summary: FilingEntitiesStageSummary
 ) -> None:
-    filings_table, _ = FILINGS_SPEC.open(catalog, data_dir)
-    parents = sorted(
-        read_filings(filings_table), key=lambda p: (p.filing_date, p.filing_id)
-    )
+    """Record the entity-role blocks of every filing in `sec_filings.filings`.
+
+    Every parent's SEC header is parsed (headers are small) and compared with
+    the stored group: identical groups are skipped, new groups are appended in
+    one commit, and any invalid header or differing stored group rejects the
+    batch without writing.
+    """
+
+    filings_table, _ = FILINGS_SPEC.open(catalog, context.data_dir)
+    parents = read_filings(filings_table)
     summary.filings_considered = len(parents)
 
-    table, _ = FILING_ENTITIES_SPEC.open(catalog, data_dir)
+    table, _ = FILING_ENTITIES_SPEC.open(catalog, context.data_dir)
     stored = read_filing_entity_groups(table)
 
     with timed_operation("filing_entities.parse", filings=len(parents)):
-        parsed = _parse_headers(parents, bronze, processed_at, summary)
+        parsed = _parse_headers(parents, context.bronze, context.processed_at, summary)
     with timed_operation("filing_entities.validate"):
         new = _plan_inserts(
             {parent.filing_id for parent in parents}, parsed, stored, summary
@@ -208,20 +208,3 @@ def _run_filing_entities(
     with timed_operation("filing_entities.verify"):
         _verify_stored_groups(table, parsed)
     summary.status = "completed"
-
-
-def run_filing_entities(context: StageContext) -> FilingEntitiesStageSummary:
-    """Record the entity-role blocks of every filing in `sec_filings.filings`.
-
-    Every parent's SEC header is parsed (headers are small) and compared with
-    the stored group: identical groups are skipped, new groups are appended in
-    one commit, and any invalid header or differing stored group rejects the
-    batch without writing.
-    """
-
-    summary = FilingEntitiesStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_filing_entities(
-            catalog, context.data_dir, context.bronze, context.processed_at, summary
-        )
-    return summary

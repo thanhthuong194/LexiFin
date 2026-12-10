@@ -42,7 +42,6 @@ from src.evals.sampling import (
     relabel,
     reworded,
     scale_plan,
-    task_json,
     task_tags,
     temporal_pairs,
 )
@@ -77,6 +76,7 @@ from src.evals.testset import (
     Split,
     XbrlFact,
     dump_json,
+    jsonl_line,
     write_jsonl,
 )
 from src.evals.universe import OutsideCompany
@@ -590,7 +590,7 @@ def test_plan_spread_spreads_over_item_codes() -> None:
         )
         for n, code in enumerate(codes)
     ]
-    planned = plan_spread(pool, "event_8k", 3, Picker(seed=1), lambda c: c.item_code)
+    planned = plan_spread(pool, "event_8k", 3, Picker(seed=1))
     assert sorted(dict(t.cell_extra)["item_code"] for t in planned) == [
         "2.01",
         "5.02",
@@ -780,15 +780,15 @@ def test_finish_keeps_existing_negatives() -> None:
     assert "near_duplicate" in found.tags
 
 
-def test_task_json_omits_v2_defaults() -> None:
+def test_jsonl_line_omits_v2_task_defaults() -> None:
     planned = [PlannedTask("fact", (chunk(1),))]
     texts = {"c0001": ChunkText("ctx", "text")}
     (plain,) = assemble(planned, texts)
-    line = task_json(plain)
+    line = jsonl_line(plain)
     for name in ("computed", "tags", "hard_negative_chunks", "former_names", "sector"):
         assert f'"{name}"' not in line
     tagged = plain.model_copy(update={"tags": ("graph",)})
-    assert '"tags":["graph"]' in task_json(tagged)
+    assert '"tags":["graph"]' in jsonl_line(tagged)
 
 
 def test_assemble_v2_directory_styles_and_cells() -> None:
@@ -874,7 +874,7 @@ def test_read_exclusion_takes_test_companies_and_every_chunk(tmp_path: Path) -> 
         t.model_copy(update={"split": split})
         for t, split in zip(assemble(planned, texts), splits, strict=True)
     ]
-    write_jsonl(tmp_path / "tasks.jsonl", map(task_json, tasks))
+    write_jsonl(tmp_path / "tasks.jsonl", map(jsonl_line, tasks))
     dump_json(
         tmp_path / "set.json",
         SetManifest(
@@ -931,7 +931,7 @@ def test_relabel_sets_prefix_and_split() -> None:
     dev = relabel(tasks, "x", "dev")
     assert [t.task_id for t in dev] == ["x0001", "x0002"]
     assert all(t.split == "dev" for t in dev)
-    assert '"split":"dev"' in task_json(dev[0])
+    assert '"split":"dev"' in jsonl_line(dev[0])
 
 
 def test_picker_takes_newest_filings_until_relative_needed() -> None:

@@ -13,10 +13,7 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from qdrant_client import QdrantClient, models
 
-from src.data_pipeline.storage.iceberg import (
-    open_gold_catalog_read_only,
-    table_rules_version,
-)
+from src.data_pipeline.storage.iceberg import open_gold_catalog_read_only
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
 from src.llm.config import load_profiles
 from src.rag_engine.indexing.audit import (
@@ -25,12 +22,12 @@ from src.rag_engine.indexing.audit import (
     AuditRequest,
     audit_qdrant,
 )
-from src.rag_engine.indexing.pipeline import LoadRequest, run_qdrant_load
-from src.rag_engine.indexing.qdrant_store import (
-    SEC_FILINGS,
-    collection_name,
-    switch_alias,
+from src.rag_engine.indexing.pipeline import (
+    LoadRequest,
+    run_qdrant_load,
+    target_collection,
 )
+from src.rag_engine.indexing.qdrant_store import SEC_FILINGS, switch_alias
 from src.rag_engine.retrieval.factory import qdrant_url_default
 from src.utils.logger import configure_logging
 
@@ -133,8 +130,7 @@ def main() -> int:
     )
     if args.check_only:
         with open_gold_catalog_read_only(args.gold_dir) as gold:
-            version = table_rules_version(gold.load_table(CHUNKS_TABLE))
-        name = args.collection or collection_name(SEC_FILINGS, version, model_id)
+            name = target_collection(gold.load_table(CHUNKS_TABLE), request)
     else:
         summary = run_qdrant_load(args.gold_dir, client, request)
         print(json.dumps(asdict(summary), indent=2))

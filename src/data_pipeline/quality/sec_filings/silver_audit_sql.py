@@ -25,7 +25,6 @@ from src.data_pipeline.quality.sec_filings.silver_model import (
     AUDITED_TABLES,
     RELATIONS,
     SILVER_TABLES,
-    Relation,
 )
 from src.data_pipeline.quality.sec_filings.xbrl_linkbases import (
     RELATIONSHIP_ATTRIBUTE_LINKBASES,
@@ -538,7 +537,18 @@ def _check_relations(
         rows = scratch.row_counts[relation.child]
         step = f"orphan:{relation.name}"
         if not progress.skip(step):
-            _check_orphans(scratch, report, relation, rows)
+            with report.check(
+                f"orphan:{relation.name}",
+                relation.child,
+                f"every non-null {relation.child_key} has a {parent}.{relation.parent_key}",
+            ) as run:
+                run.rows_checked = rows
+                for child_id, key in scratch.rows(
+                    f"SELECT c.{relation.child_id}, c.{relation.child_key} FROM {child} c "
+                    f"WHERE c.{relation.child_key} IS NOT NULL AND NOT EXISTS (SELECT 1 "
+                    f"FROM {parent} p WHERE p.{relation.parent_key} = c.{relation.child_key})"
+                ):
+                    run.found(child_id, f"{child_id}: no {parent} row {key}")
             progress.complete(step)
         step = f"lineage:{relation.name}"
         if not relation.lineage or progress.skip(step):
@@ -559,24 +569,6 @@ def _check_relations(
             ):
                 run.found(child_id)
         progress.complete(step)
-
-
-def _check_orphans(
-    scratch: ScratchDatabase, report: SilverAuditReport, relation: Relation, rows: int
-) -> None:
-    child, parent = _name(relation.child), _name(relation.parent)
-    with report.check(
-        f"orphan:{relation.name}",
-        relation.child,
-        f"every non-null {relation.child_key} has a {parent}.{relation.parent_key}",
-    ) as run:
-        run.rows_checked = rows
-        for child_id, key in scratch.rows(
-            f"SELECT c.{relation.child_id}, c.{relation.child_key} FROM {child} c "
-            f"WHERE c.{relation.child_key} IS NOT NULL AND NOT EXISTS (SELECT 1 "
-            f"FROM {parent} p WHERE p.{relation.parent_key} = c.{relation.child_key})"
-        ):
-            run.found(child_id, f"{child_id}: no {parent} row {key}")
 
 
 def _check_groups(

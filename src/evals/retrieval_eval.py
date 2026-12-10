@@ -221,6 +221,19 @@ class Probe:
     query_model: bool  # a query model is configured
 
 
+def retrieval_degraded(result: RetrievalResult, *, query_model: bool) -> list[str]:
+    """Why a row is degraded (retried on resume). A bad reply (not a
+    transport error) would fall back again on retry, so it does not count."""
+
+    degraded = []
+    bad_reply = any(e in n for n in result.plan.notes for e in _BAD_REPLY)
+    if query_model and result.plan.source != "llm" and not bad_reply:
+        degraded.append("query model fell back to rules")
+    if result.rerank_skipped:
+        degraded.append("reranker skipped")
+    return degraded
+
+
 def result_row(
     question: EvalQuestion,
     language: Language,
@@ -235,13 +248,7 @@ def result_row(
     duplicates = {r["chunk_id"]: r["duplicate_chunk_ids"] for r in ranking}
     delivered = [r for r in ranking if r["selected"]]
     plan = result.plan
-    degraded = []
-    # A bad reply (not a transport error) would fall back again on retry.
-    bad_reply = any(e in n for n in plan.notes for e in _BAD_REPLY)
-    if probe.query_model and plan.source != "llm" and not bad_reply:
-        degraded.append("query model fell back to rules")
-    if result.rerank_skipped:
-        degraded.append("reranker skipped")
+    degraded = retrieval_degraded(result, query_model=probe.query_model)
     return {
         "question_id": question.id,
         "language": language,

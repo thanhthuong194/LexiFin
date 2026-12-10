@@ -392,12 +392,7 @@ def run_sec_filings_silver(  # noqa: PLR0913 - keyword-only run options
         else SecBronze(bronze_dir.expanduser().resolve()),
         processed_at=started_at,
         taxonomy=_with_instance_cache(
-            taxonomy
-            or ProcessorSettings(
-                cache_dir=data_dir / "_cache" / "arelle",
-                allow_network=False,
-                http_user_agent=None,
-            ),
+            taxonomy or ProcessorSettings(cache_dir=data_dir / "_cache" / "arelle"),
             data_dir,
         ),
         audit=audit or AuditOptions(),

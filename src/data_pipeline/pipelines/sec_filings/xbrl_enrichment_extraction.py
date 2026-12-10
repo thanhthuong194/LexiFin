@@ -18,7 +18,6 @@ from src.data_pipeline.pipelines.sec_filings.xbrl_enrichment_state import (
     EnrichmentConflict,
     EnrichmentParents,
     InstanceState,
-    StoredRows,
 )
 from src.data_pipeline.pipelines.sec_filings.xbrl_facts_state import InstanceRefs
 from src.data_pipeline.pipelines.sec_filings.xbrl_instance_loading import (
@@ -31,6 +30,7 @@ from src.data_pipeline.quality.sec_filings.xbrl_enrichment import (
     footnote_resources_problem,
 )
 from src.data_pipeline.storage.bronze import SecBronze
+from src.data_pipeline.storage.iceberg import StoredRows
 from src.data_pipeline.transforms.sec_filings.xbrl_dimensions import (
     dimension_records,
     expected_dimension_count,

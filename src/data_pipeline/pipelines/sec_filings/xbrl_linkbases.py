@@ -43,7 +43,6 @@ from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.storage.iceberg import (
     append_verified,
     iter_rows,
-    open_silver_catalog,
     read_groups_in,
     summarize_groups,
     verify_written_groups,
@@ -288,26 +287,34 @@ def _run_batch(
     return True
 
 
-def _run_linkbases(
-    catalog: Catalog,
-    dirs: tuple[Path, SecBronze],
-    settings: ProcessorSettings,
-    processed_at: datetime,
-    summary: XbrlLinkbasesStageSummary,
+def run_xbrl_linkbases(
+    catalog: Catalog, context: StageContext, summary: XbrlLinkbasesStageSummary
 ) -> None:
-    data_dir, bronze = dirs
-    tables = {}
-    for spec in (XBRL_LABELS_SPEC, XBRL_NETWORKS_SPEC, XBRL_RELATIONSHIPS_SPEC):
-        identifier = spec.identifier
-        tables[identifier], _ = spec.open(catalog, data_dir)
+    """Build `xbrl_labels`, `xbrl_networks` and `xbrl_relationships` from the DTSs.
+
+    Instances whose networks and relationships are complete are skipped
+    without loading XBRL; every other instance is loaded once and gives its
+    concept labels and its presentation, calculation and definition networks.
+    Stored groups are judged by their summaries; any conflict rejects the
+    run before the first write. Instances are loaded and committed in batches
+    of INSTANCES_PER_COMMIT: labels, networks and relationships appended in
+    that order and re-read. A conflict or failure rejects its batch; earlier
+    batches stay committed.
+    """
+
+    data_dir = context.data_dir
+    tables = {
+        spec.identifier: spec.open(catalog, data_dir)[0]
+        for spec in (XBRL_LABELS_SPEC, XBRL_NETWORKS_SPEC, XBRL_RELATIONSHIPS_SPEC)
+    }
     with timed_operation("xbrl_linkbases.read_parents"):
         instances, sources, stored = _read_state(catalog, data_dir, tables)
         run = _Run(
             catalog,
             data_dir,
-            bronze,
-            settings,
-            processed_at,
+            context.bronze,
+            context.taxonomy,
+            context.processed_at,
             sources,
             set(read_concept_hashes(XBRL_CONCEPTS_SPEC.open(catalog, data_dir)[0])),
             read_label_ids(tables[XBRL_LABELS_TABLE]),
@@ -326,8 +333,8 @@ def _run_linkbases(
                 f"stored rows refer to missing concepts {missing[:5]}",
             )
         )
-    for context, reason in plan.conflicts:
-        logger.error("xbrl_linkbases_conflict", reason=reason, **context)
+    for fields, reason in plan.conflicts:
+        logger.error("xbrl_linkbases_conflict", reason=reason, **fields)
     summary.instances_conflicted = len(plan.conflicts)
     summary.instances_skipped = plan.skipped
     logger.info("xbrl_linkbases_skipped", instances=plan.skipped)
@@ -343,31 +350,6 @@ def _run_linkbases(
         relationships=summary.relationships_appended,
     )
     # The last stage that loads instances: their cached loads are done with.
-    if (cache := instance_cache(settings)) is not None:
+    if (cache := instance_cache(context.taxonomy)) is not None:
         cache.clear()
     summary.status = "completed"
-
-
-def run_xbrl_linkbases(context: StageContext) -> XbrlLinkbasesStageSummary:
-    """Build `xbrl_labels`, `xbrl_networks` and `xbrl_relationships` from the DTSs.
-
-    Instances whose networks and relationships are complete are skipped
-    without loading XBRL; every other instance is loaded once and gives its
-    concept labels and its presentation, calculation and definition networks.
-    Stored groups are judged by their summaries; any conflict rejects the
-    run before the first write. Instances are loaded and committed in batches
-    of INSTANCES_PER_COMMIT: labels, networks and relationships appended in
-    that order and re-read. A conflict or failure rejects its batch; earlier
-    batches stay committed.
-    """
-
-    summary = XbrlLinkbasesStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_linkbases(
-            catalog,
-            (context.data_dir, context.bronze),
-            context.taxonomy,
-            context.processed_at,
-            summary,
-        )
-    return summary

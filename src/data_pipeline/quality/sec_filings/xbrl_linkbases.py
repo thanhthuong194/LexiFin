@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
 
 from src.data_pipeline.contracts.sec_filings.xbrl_networks import (
     XbrlNetworkRecord,
@@ -21,24 +20,8 @@ RELATIONSHIP_ATTRIBUTE_LINKBASES = {
 }
 
 
-class RelationshipHead(Protocol):
-    """The identity and place of a relationship row in its network."""
-
-    @property
-    def relationship_id(self) -> str: ...
-
-    @property
-    def relationship_ordinal(self) -> int: ...
-
-    @property
-    def network_relationship_count(self) -> int: ...
-
-    @property
-    def relationship_hash(self) -> str: ...
-
-
 def network_problem(
-    network: XbrlNetworkRecord, relationships: Sequence[RelationshipHead]
+    network: XbrlNetworkRecord, relationships: Sequence[XbrlRelationshipRecord]
 ) -> str | None:
     """Return why a network's relationship rows are not its complete group, or None.
 

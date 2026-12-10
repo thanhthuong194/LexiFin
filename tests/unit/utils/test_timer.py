@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from unittest.mock import Mock
 
 import pytest
@@ -29,37 +28,14 @@ def setup_timer(
     return logger
 
 
-def test_timed_returns_result_and_logs_duration(monkeypatch):
-    logger = setup_timer(monkeypatch)
-
-    @timer_module.timed("math.add")
-    def add(a: int, b: int) -> int:
-        return a + b
-
-    result = add(1, 2)
-
-    assert result == 3
-
-    started_call, completed_call = logger.info.call_args_list
-
-    assert started_call.args[0] == "operation_started"
-    assert started_call.kwargs["operation"] == "math.add"
-
-    assert completed_call.args[0] == "operation_completed"
-    assert completed_call.kwargs["operation"] == "math.add"
-    assert completed_call.kwargs["status"] == "success"
-    assert completed_call.kwargs["duration_ms"] == 250.0
-
-
 def test_timed_logs_failure_and_reraises(monkeypatch):
     logger = setup_timer(monkeypatch)
 
-    @timer_module.timed("example.fail")
-    def fail() -> None:
+    with (
+        pytest.raises(ValueError, match="expected error"),
+        timer_module.timed_operation("example.fail"),
+    ):
         raise ValueError("expected error")
-
-    with pytest.raises(ValueError, match="expected error"):
-        fail()
 
     logger.exception.assert_called_once()
 
@@ -88,24 +64,5 @@ def test_timed_operation_logs_code_block(monkeypatch):
     assert completed_call.args[0] == "operation_completed"
     assert completed_call.kwargs["operation"] == "delta.write"
     assert completed_call.kwargs["table"] == "documents"
-    assert completed_call.kwargs["status"] == "success"
-    assert completed_call.kwargs["duration_ms"] == 250.0
-
-
-def test_timed_supports_async_function(monkeypatch):
-    logger = setup_timer(monkeypatch)
-
-    @timer_module.timed("rag.retrieve")
-    async def retrieve() -> list[str]:
-        return ["chunk-1"]
-
-    result = asyncio.run(retrieve())
-
-    assert result == ["chunk-1"]
-
-    completed_call = logger.info.call_args_list[-1]
-
-    assert completed_call.args[0] == "operation_completed"
-    assert completed_call.kwargs["operation"] == "rag.retrieve"
     assert completed_call.kwargs["status"] == "success"
     assert completed_call.kwargs["duration_ms"] == 250.0

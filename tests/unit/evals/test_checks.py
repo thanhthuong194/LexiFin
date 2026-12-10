@@ -20,7 +20,6 @@ from src.evals.checks import (
     load_drafts,
     names_company,
     prune_hard_negatives,
-    question_json,
     ranking_holds,
     render_report,
     uses_style,
@@ -37,6 +36,7 @@ from src.evals.testset import (
     ExpectedFilters,
     TaskPassage,
     XbrlFact,
+    jsonl_line,
     write_jsonl,
 )
 
@@ -871,9 +871,9 @@ def test_relative_time_tag_and_wording() -> None:
     assert "relative_time" in checks(run([tagged], [draft()]).warnings)
 
 
-def test_question_json_leaves_out_v2_defaults(tmp_path: Path) -> None:
+def test_jsonl_line_leaves_out_v2_defaults(tmp_path: Path) -> None:
     v1 = run([task()], [draft()]).questions[0]
-    line = question_json(v1)
+    line = jsonl_line(v1)
     for key in (
         "computed",
         "tags",
@@ -886,13 +886,13 @@ def test_question_json_leaves_out_v2_defaults(tmp_path: Path) -> None:
     assert EvalQuestion.model_validate_json(line) == v1
     v2 = run([task(companies=(META,), mention_style="name")], [draft()]).questions[0]
     v2 = v2.model_copy(update={"split": "test"})
-    line = question_json(v2)
+    line = jsonl_line(v2)
     assert '"split":"test"' in line and '"former_names":["Facebook Inc"]' in line
     assert '"sector"' not in line
     assert EvalQuestion.model_validate_json(line) == v2
     path = tmp_path / "questions.jsonl"
-    assert write_jsonl(path, map(question_json, [v1, v2])) == 2
-    assert path.read_text(encoding="utf-8").splitlines() == [question_json(v1), line]
+    assert write_jsonl(path, map(jsonl_line, [v1, v2])) == 2
+    assert path.read_text(encoding="utf-8").splitlines() == [jsonl_line(v1), line]
 
 
 # v2 check fixes (strings from the homepc v2 drafts)

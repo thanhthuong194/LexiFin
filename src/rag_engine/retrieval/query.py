@@ -23,6 +23,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, create_model
 
 from src.llm import ChatModel, ChatOptions, LLMError, Message, generate_structured
+from src.rag_engine.generation.answer import language_name
+from src.rag_engine.retrieval.companies import VIETNAMESE
 from src.rag_engine.retrieval.corpora import CorpusProfile
 from src.rag_engine.retrieval.metrics import METRICS
 from src.rag_engine.retrieval.relations import RELATIONS, GraphVocabulary, sic_codes
@@ -42,13 +44,6 @@ class CompanyMention(BaseModel):
 class SearchTexts(BaseModel):
     """The question per corpus language: one field per language, named by
     its ISO 639-1 code (`analysis_model` adds them)."""
-
-
-_LANGUAGE_NAMES = {"en": "English", "vi": "Vietnamese"}
-
-
-def _language_name(code: str) -> str:
-    return _LANGUAGE_NAMES.get(code, code)
 
 
 class QueryAnalysis(BaseModel):
@@ -91,7 +86,7 @@ def analysis_model(
         code: (
             str,
             Field(
-                description=f"The question written in {_language_name(code)}, "
+                description=f"The question written in {language_name(code)}, "
                 "whatever language the user wrote in"
             ),
         )
@@ -355,7 +350,7 @@ def analyze_query(  # noqa: PLR0913 - keyword-only optional asks
 
 def _translation_prompt(language: str) -> str:
     return (
-        f"Rewrite the user's question in {_language_name(language)} for searching "
+        f"Rewrite the user's question in {language_name(language)} for searching "
         "company filings: one complete, standalone question. Translate faithfully, "
         "use the words filings use (doanh thu -> revenue / net sales, lợi nhuận -> "
         "net income, vốn chủ sở hữu -> stockholders' equity), write official "
@@ -410,7 +405,7 @@ def _in_language(text: str, language: str, question: str) -> bool:
     a text for an English corpus, or the question copied unchanged into
     another language's field."""
 
-    if language == "en" and _VIETNAMESE.search(text):
+    if language == "en" and VIETNAMESE.search(text):
         return False
     return language == _question_language(question) or (
         text.strip() != question.strip()
@@ -418,7 +413,7 @@ def _in_language(text: str, language: str, question: str) -> bool:
 
 
 def _question_language(question: str) -> str:
-    return "vi" if _VIETNAMESE.search(question) else "en"
+    return "vi" if VIETNAMESE.search(question) else "en"
 
 
 def checked_plan(
@@ -743,9 +738,6 @@ def _with_partial(periods: tuple[str, ...], words: _Wording) -> tuple[str, ...]:
 
 # Rules: the same plan without the model (no translation, no company names;
 # the retriever looks for tickers and names in the question itself).
-_VIETNAMESE = re.compile(
-    r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", re.IGNORECASE
-)
 _YEAR = re.compile(r"(?<!\d)(?:fy\s?)?((?:19|20)\d{2})(?!\d)", re.IGNORECASE)
 _QUARTERS = (
     (re.compile(r"\bq([1-4])\b|\bquý\s*(?:thứ\s*)?([1-4])\b", re.IGNORECASE), None),
@@ -1009,7 +1001,7 @@ class _Wording:
 def _mentions(question: str) -> list[_Mention]:
     """Dates first, then months without a day outside them; in text order."""
 
-    vietnamese = bool(_VIETNAMESE.search(question))
+    vietnamese = bool(VIETNAMESE.search(question))
     found: list[_Mention] = []
     taken = [False] * len(question)
 

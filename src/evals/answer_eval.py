@@ -54,6 +54,7 @@ from src.evals.retrieval_eval import (
     means,
     metric_cell,
     retried,
+    retrieval_degraded,
 )
 from src.evals.testset import EvalQuestion, Language
 from src.llm import LLMError
@@ -90,9 +91,6 @@ VALUE_TYPES = frozenset({"numeric", "table_lookup", "calc", "false_premise"})
 RETRIEVAL_SPLITS = ("found", "missed")
 EXCERPT_CHARS = 160
 JUDGE_FAILED = "judge failed"
-# Query-model failures named in plan notes that are not transport errors
-# (retrieval_eval._BAD_REPLY).
-_BAD_REPLY = ("LLMResponseError", "LLMRefusalError")
 _CITATION = re.compile(r"\[\d+(?:\s*,\s*\d+)*\]")
 _VIETNAMESE = re.compile(
     "[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
@@ -118,16 +116,6 @@ class Steps:
 
 def _error(error: Exception) -> str:
     return f"{type(error).__name__}: {error}"[:500]
-
-
-def _retrieval_degraded(result: RetrievalResult, *, query_model: bool) -> list[str]:
-    degraded = []
-    bad_reply = any(e in n for n in result.plan.notes for e in _BAD_REPLY)
-    if query_model and result.plan.source != "llm" and not bad_reply:
-        degraded.append("query model fell back to rules")
-    if result.rerank_skipped:
-        degraded.append("reranker skipped")
-    return degraded
 
 
 def passage_rows(result: RetrievalResult, groups: Groups) -> list[Row]:
@@ -197,7 +185,7 @@ def answer_row(
         },
         "answer": None,
         "judgment": None,
-        "degraded": _retrieval_degraded(result, query_model=steps.query_model),
+        "degraded": retrieval_degraded(result, query_model=steps.query_model),
         "error": None,
         "judge_error": None,
     }

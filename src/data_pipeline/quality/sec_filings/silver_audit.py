@@ -55,10 +55,7 @@ from src.data_pipeline.storage.iceberg import (
     snapshot_total,
     table_location,
 )
-from src.data_pipeline.storage.sec_filings.tables import (
-    DOCUMENTS_TABLE,
-    FILINGS_TABLE,
-)
+from src.data_pipeline.storage.sec_filings.tables import FILINGS_TABLE
 from src.utils.logger import get_logger, log_context
 from src.utils.timer import timed_operation
 
@@ -151,8 +148,6 @@ def _inventory(catalog: Catalog, report: SilverAuditReport) -> dict[str, Table]:
         run.rows_checked = len(present) + len(defined)
         if LEGACY_DOCUMENTS_TABLE in present:
             run.found("catalog", f"namespace {NAMESPACE} has {LEGACY_DOCUMENTS_TABLE}")
-        if DOCUMENTS_TABLE != CANONICAL_DOCUMENTS_TABLE:
-            run.found("code", f"storage DOCUMENTS_TABLE is {DOCUMENTS_TABLE}")
     logger.info("silver_integrity_inventory", tables=present, defined=len(defined))
     return tables
 

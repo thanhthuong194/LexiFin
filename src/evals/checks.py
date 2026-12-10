@@ -146,10 +146,6 @@ PREMISE_DENIAL = re.compile(
     r"\b(không|chưa|thực tế|ngược lại|sai)\b",
     re.IGNORECASE,
 )
-# EvalQuestion fields added for v2, left out of a question's JSON at their
-# defaults so v1.x `questions.jsonl` stay byte-identical.
-V2_FIELDS = ("computed", "tags", "hard_negative_chunks", "split")
-V2_COMPANY_FIELDS = ("former_names", "sector")
 STOPWORDS = frozenset(
     {"a", "an", "and", "are", "as", "at", "be", "by", "did", "do", "does", "for",
      "from", "had", "has", "have", "how", "in", "is", "it", "its", "of", "on",
@@ -1212,35 +1208,6 @@ def assign_splits(questions: Sequence[EvalQuestion], seed: int) -> list[EvalQues
         q.model_copy(update={"split": q.split or hash_split(seed, q.task_id)})
         for q in questions
     ]
-
-
-def question_json(question: EvalQuestion) -> str:
-    """A question's JSON line, without v2 fields at their defaults (V2_FIELDS,
-    V2_COMPANY_FIELDS), so a v1.x set rewrites byte-identical."""
-
-    return question.model_dump_json(exclude=_unset_fields(question))
-
-
-def _unset_fields(question: EvalQuestion) -> dict[str, bool | dict[int, set[str]]]:
-    defaults = EvalQuestion.model_fields
-    exclude: dict[str, bool | dict[int, set[str]]] = {
-        name: True
-        for name in V2_FIELDS
-        if getattr(question, name)
-        == defaults[name].get_default(call_default_factory=True)
-    }
-    company_defaults = CompanyRef.model_fields
-    companies = {
-        index: {
-            name
-            for name in V2_COMPANY_FIELDS
-            if getattr(company, name) == company_defaults[name].get_default()
-        }
-        for index, company in enumerate(question.companies)
-    }
-    if any(companies.values()):
-        exclude["companies"] = {i: f for i, f in companies.items() if f}
-    return exclude
 
 
 def near_duplicates(questions: Sequence[EvalQuestion]) -> list[Issue]:

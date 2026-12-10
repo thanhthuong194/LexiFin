@@ -198,24 +198,30 @@ class SampleRows:
         self.rows[FILINGS_TABLE] = filings
         self.keys["filing_id"] = {row["filing_id"] for row in filings}
 
-    def select(
-        self, identifier: str, column: str, values: Collection[str]
-    ) -> list[dict[str, Any]]:
-        """The kept rows of a table whose `column` is one of `values`."""
+    def records[Record: BaseModel](
+        self,
+        model: type[Record],
+        identifier: str,
+        column: str,
+        values: Collection[str],
+    ) -> list[Record]:
+        """The kept rows of a table whose `column` is one of `values`, as records."""
 
-        return [row for row in self.rows[identifier] if row[column] in values]
+        return [
+            model.model_validate(contract_row(identifier, row))
+            for row in self.rows[identifier]
+            if row[column] in values
+        ]
 
 
-def _records[Record: BaseModel](
-    model: type[Record], identifier: str, rows: Sequence[dict[str, Any]]
-) -> list[Record]:
-    return [model.model_validate(contract_row(identifier, row)) for row in rows]
-
-
-def _differences(
-    stored: Sequence[BaseModel], rebuilt: Sequence[BaseModel], key: str
-) -> list[str]:
-    """Keys of the records that differ between Silver and a rebuild from Bronze."""
+def _report_differences(
+    run: CheckRun,
+    label: str,
+    stored: Sequence[BaseModel],
+    rebuilt: Sequence[BaseModel],
+    key: str,
+) -> None:
+    """Report each record that differs between Silver and a rebuild from Bronze."""
 
     def by_key(records: Sequence[BaseModel]) -> dict[str, dict[str, Any]]:
         return {
@@ -224,11 +230,9 @@ def _differences(
         }
 
     old, new = by_key(stored), by_key(rebuilt)
-    return sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
-
-
-def _report_differences(run: CheckRun, label: str, differences: list[str]) -> None:
-    for identifier in differences:
+    for identifier in sorted(
+        k for k in old.keys() | new.keys() if old.get(k) != new.get(k)
+    ):
         run.found(
             identifier, f"{label} {identifier} differs from its rebuild from Bronze"
         )
@@ -304,7 +308,7 @@ def _check_documents(
         try:
             rebuilt = build_document_records(filing, raw, processed_at)
             _report_differences(
-                run, "document", _differences(stored.documents, rebuilt, "document_id")
+                run, "document", stored.documents, rebuilt, "document_id"
             )
             check_document_offsets(stored.documents, raw)
             problem = documents_problem(filing, stored.documents)
@@ -326,7 +330,9 @@ def _check_documents(
             _report_differences(
                 run,
                 "entity",
-                _differences(stored.entities, rebuilt_entities, "filing_entity_id"),
+                stored.entities,
+                rebuilt_entities,
+                "filing_entity_id",
             )
             check_entity_offsets(stored.entities, header)
         except (OSError, ValueError) as error:
@@ -346,8 +352,7 @@ class _Narrative:
 
 def _read_narrative(rows: SampleRows, document: DocumentRecord) -> _Narrative:
     def read[Record: BaseModel](identifier: str, model: type[Record]) -> list[Record]:
-        found = rows.select(identifier, "document_id", {document.document_id})
-        return _records(model, identifier, found)
+        return rows.records(model, identifier, "document_id", {document.document_id})
 
     return _Narrative(
         document,
@@ -399,11 +404,11 @@ def _check_narrative(
         _report_differences(
             run,
             "section",
-            _differences(narrative.sections, rebuilt.sections, "section_id"),
+            narrative.sections,
+            rebuilt.sections,
+            "section_id",
         )
-        _report_differences(
-            run, "block", _differences(narrative.blocks, rebuilt.blocks, "block_id")
-        )
+        _report_differences(run, "block", narrative.blocks, rebuilt.blocks, "block_id")
         problem = sections_problem(document, narrative.sections) or narrative_problem(
             document, narrative.sections, narrative.blocks
         )
@@ -471,12 +476,8 @@ def _check_tables(
             build_grid(extract_table(by_xpath[b.source_xpath])) for b in table_blocks
         ]
         tables, cells = build_document_tables(table_blocks, layouts, report.started_at)
-        _report_differences(
-            run, "table", _differences(narrative.tables, tables, "table_id")
-        )
-        _report_differences(
-            run, "cell", _differences(narrative.cells, cells, "cell_id")
-        )
+        _report_differences(run, "table", narrative.tables, tables, "table_id")
+        _report_differences(run, "cell", narrative.cells, cells, "cell_id")
         problem = tables_problem(
             narrative.document, table_blocks, narrative.tables
         ) or cells_problem(table_blocks, narrative.tables, narrative.cells)
@@ -552,19 +553,15 @@ class _Xbrl:
 
 
 def _read_xbrl(rows: SampleRows, filing_id: str) -> _Xbrl:
-    def read[Record: BaseModel](
-        identifier: str, model: type[Record], column: str, values: Collection[str]
-    ) -> list[Record]:
-        return _records(model, identifier, rows.select(identifier, column, values))
-
-    instances = read(XBRL_INSTANCES_TABLE, XbrlInstanceRecord, "filing_id", {filing_id})
+    read = rows.records
+    instances = read(XbrlInstanceRecord, XBRL_INSTANCES_TABLE, "filing_id", {filing_id})
     ids = {instance.instance_id for instance in instances}
-    networks = read(XBRL_NETWORKS_TABLE, XbrlNetworkRecord, "instance_id", ids)
-    contexts = read(XBRL_CONTEXTS_TABLE, XbrlContextRecord, "instance_id", ids)
+    networks = read(XbrlNetworkRecord, XBRL_NETWORKS_TABLE, "instance_id", ids)
+    contexts = read(XbrlContextRecord, XBRL_CONTEXTS_TABLE, "instance_id", ids)
     dimensions: dict[str, list[XbrlDimensionRecord]] = defaultdict(list)
     for dimension in read(
-        XBRL_DIMENSIONS_TABLE,
         XbrlDimensionRecord,
+        XBRL_DIMENSIONS_TABLE,
         "context_key",
         {c.context_key for c in contexts},
     ):
@@ -572,10 +569,10 @@ def _read_xbrl(rows: SampleRows, filing_id: str) -> _Xbrl:
     return _Xbrl(
         instances,
         networks,
-        read(XBRL_RELATIONSHIPS_TABLE, XbrlRelationshipRecord, "network_id", {n.network_id for n in networks}),
-        sorted(read(XBRL_FACTS_TABLE, XbrlFactRecord, "instance_id", ids), key=lambda f: (f.instance_id, f.fact_order)),
+        read(XbrlRelationshipRecord, XBRL_RELATIONSHIPS_TABLE, "network_id", {n.network_id for n in networks}),
+        sorted(read(XbrlFactRecord, XBRL_FACTS_TABLE, "instance_id", ids), key=lambda f: (f.instance_id, f.fact_order)),
         {c.context_key: c for c in contexts},
-        {u.unit_key: u for u in read(XBRL_UNITS_TABLE, XbrlUnitRecord, "instance_id", ids)},
+        {u.unit_key: u for u in read(XbrlUnitRecord, XBRL_UNITS_TABLE, "instance_id", ids)},
         dict(dimensions),
     )  # fmt: skip
 
@@ -675,9 +672,7 @@ def _check_xbrl(
 
 def _read_filing(rows: SampleRows, filing_id: str) -> _StoredFiling:
     def read[Record: BaseModel](identifier: str, model: type[Record]) -> list[Record]:
-        return _records(
-            model, identifier, rows.select(identifier, "filing_id", {filing_id})
-        )
+        return rows.records(model, identifier, "filing_id", {filing_id})
 
     (filing,) = read(FILINGS_TABLE, FilingRecord)
     return _StoredFiling(

@@ -396,6 +396,26 @@ def _company_window(
     return replace(window, year=ask.year, cik=cik, in_progress=True)
 
 
+def first_payload(
+    client: QdrantClient,
+    collection: str,
+    scope: models.Filter,
+    fields: list[str],
+    order_by: models.OrderBy | None = None,
+) -> dict[str, Any] | None:
+    """The `fields` of the first point matching `scope`, None when no point
+    or an empty payload."""
+
+    points, _ = client.scroll(
+        collection,
+        scroll_filter=scope,
+        order_by=order_by,
+        limit=1,
+        with_payload=fields,
+    )
+    return points[0].payload if points and points[0].payload else None
+
+
 def _in_progress_ends(
     client: QdrantClient, collection: str, cik: str, ask: PeriodAsk
 ) -> tuple[date, date] | None:
@@ -404,18 +424,14 @@ def _in_progress_ends(
     scope = models.Filter(must=[_match("cik", [cik]), *in_progress_conditions(ask)])
     ends: list[date] = []
     for direction in (models.Direction.ASC, models.Direction.DESC):
-        points, _ = client.scroll(
+        payload = first_payload(
+            client,
             collection,
-            scroll_filter=scope,
-            order_by=models.OrderBy(key="period_end_date", direction=direction),
-            limit=1,
-            with_payload=["period_end_date"],
+            scope,
+            ["period_end_date"],
+            models.OrderBy(key="period_end_date", direction=direction),
         )
-        value = (
-            points[0].payload.get("period_end_date")
-            if points and points[0].payload
-            else None
-        )
+        value = payload.get("period_end_date") if payload else None
         if not value:
             return None
         ends.append(date.fromisoformat(str(value)[:10]))
@@ -463,19 +479,13 @@ def yearless_windows(
 def _period_end(
     client: QdrantClient, collection: str, cik: str, ask: PeriodAsk
 ) -> date | None:
-    points, _ = client.scroll(
+    payload = first_payload(
+        client,
         collection,
-        scroll_filter=models.Filter(
-            must=[_match("cik", [cik]), *periodic_conditions(ask)]
-        ),
-        limit=1,
-        with_payload=["period_end_date"],
+        models.Filter(must=[_match("cik", [cik]), *periodic_conditions(ask)]),
+        ["period_end_date"],
     )
-    value = (
-        points[0].payload.get("period_end_date")
-        if points and points[0].payload
-        else None
-    )
+    value = payload.get("period_end_date") if payload else None
     return date.fromisoformat(value[:10]) if value else None
 
 

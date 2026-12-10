@@ -5,7 +5,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from pyiceberg.catalog import Catalog
@@ -26,7 +25,6 @@ from src.data_pipeline.storage.iceberg import (
     append_verified,
     filing_dates_filter,
     iter_rows,
-    open_silver_catalog,
     read_groups_in,
     summarize_groups,
 )
@@ -255,19 +253,24 @@ def _write_batch(
     return True
 
 
-def _run_documents(
-    catalog: Catalog,
-    data_dir: Path,
-    run: tuple[SecBronze, datetime],
-    summary: DocumentsStageSummary,
+def run_documents(
+    catalog: Catalog, context: StageContext, summary: DocumentsStageSummary
 ) -> None:
-    filings_table, _ = FILINGS_SPEC.open(catalog, data_dir)
-    parents = sorted(
-        read_filings(filings_table), key=lambda p: (p.filing_date, p.filing_id)
-    )
+    """Inventory the `<DOCUMENT>` blocks of every filing in `sec_filings.filings`.
+
+    Filings whose documents are already stored completely (judged by group
+    summaries) are skipped without re-reading Bronze; a broken stored group
+    rejects the run before the first write. The others are parsed one
+    submission at a time and committed in batches of FILINGS_PER_COMMIT. An
+    invalid filing rejects its batch before that batch's write; earlier
+    batches stay committed.
+    """
+
+    filings_table, _ = FILINGS_SPEC.open(catalog, context.data_dir)
+    parents = read_filings(filings_table)
     summary.filings_considered = len(parents)
 
-    table, _ = DOCUMENTS_SPEC.open(catalog, data_dir)
+    table, _ = DOCUMENTS_SPEC.open(catalog, context.data_dir)
     stored = summarize_groups(
         table, "filing_id", "document_ordinal", uniform=("source_submission_sha256",)
     )
@@ -279,26 +282,8 @@ def _run_documents(
     pending = _pending_parents(parents, stored, primaries, summary)
     if summary.filings_conflicted:
         return
+    run = (context.bronze, context.processed_at)
     for batch in batched(pending, FILINGS_PER_COMMIT, strict=False):
         if not _write_batch(table, batch, run, summary):
             return
     summary.status = "completed"
-
-
-def run_documents(context: StageContext) -> DocumentsStageSummary:
-    """Inventory the `<DOCUMENT>` blocks of every filing in `sec_filings.filings`.
-
-    Filings whose documents are already stored completely (judged by group
-    summaries) are skipped without re-reading Bronze; a broken stored group
-    rejects the run before the first write. The others are parsed one
-    submission at a time and committed in batches of FILINGS_PER_COMMIT. An
-    invalid filing rejects its batch before that batch's write; earlier
-    batches stay committed.
-    """
-
-    summary = DocumentsStageSummary()
-    with open_silver_catalog(context.data_dir) as catalog:
-        _run_documents(
-            catalog, context.data_dir, (context.bronze, context.processed_at), summary
-        )
-    return summary

@@ -282,10 +282,7 @@ _CELL_NUMBER = re.compile(
 def _expected(number: Number) -> Expected:
     exponent = number.scale.adjusted()
     decimals = str(-exponent) if exponent >= 3 else None
-    shown = number.value.as_tuple().exponent
-    digits = -shown if isinstance(shown, int) and shown < 0 else 0
-    half = Decimal(5) * Decimal(10) ** (-digits - 1) * number.scale
-    return Expected(number.value * number.scale, decimals, half)
+    return Expected(number.value * number.scale, decimals, _half(number))
 
 
 def _readings(text: str) -> tuple[str, ...]:

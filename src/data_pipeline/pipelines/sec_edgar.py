@@ -5,7 +5,7 @@ import os
 import signal
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -143,12 +143,6 @@ def _signal_handlers(handler: _SignalHandler, *signums: int) -> Iterator[None]:
 
 def _raise_terminated(signum: int, _frame: Any) -> None:
     raise IngestTerminatedError(signum)
-
-
-def _sigterm_raises() -> AbstractContextManager[None]:
-    """Raise `IngestTerminatedError` on SIGTERM inside the block (main thread)."""
-
-    return _signal_handlers(_raise_terminated, signal.SIGTERM)
 
 
 @contextmanager
@@ -401,7 +395,11 @@ def run_sec_edgar(
 
     sec_user_agent(sec_company_name, sec_email)
     resolved_dir = data_dir.expanduser().resolve()
-    with _sigterm_raises(), ingest_lock(resolved_dir):
+    # SIGTERM raises IngestTerminatedError inside the block (main thread).
+    with (
+        _signal_handlers(_raise_terminated, signal.SIGTERM),
+        ingest_lock(resolved_dir),
+    ):
         return _run_locked(
             _RunContext(
                 request=request,

@@ -465,13 +465,21 @@ def test_an_audit_stopped_in_its_checks_resumes_after_the_last_completed_one(
             audit_silver(silver, options)
     assert (work_dir / "audit.duckdb").is_file()
     scanned = _scans(monkeypatch)
-    orphans = Mock(wraps=silver_audit_sql._check_orphans)
-    monkeypatch.setattr(silver_audit_sql, "_check_orphans", orphans)
+    queries: list[str] = []
+    rows = silver_audit_sql.ScratchDatabase.rows
+
+    def spy(self: silver_audit_sql.ScratchDatabase, sql: str, *args: Any) -> Any:
+        queries.append(sql)
+        return rows(self, sql, *args)
+
+    monkeypatch.setattr(silver_audit_sql.ScratchDatabase, "rows", spy)
 
     report = audit_silver(silver, options)
 
     assert scanned == []
-    orphans.assert_not_called()  # completed before the stop
+    # Orphan checks completed before the stop.
+    assert queries
+    assert not [q for q in queries if "IS NOT NULL AND NOT EXISTS" in q]
     assert _outcomes(report) == _outcomes(fresh)
     assert report.rows_scanned == fresh.rows_scanned
     assert [(s.form, s.filing_id) for s in report.samples] == [

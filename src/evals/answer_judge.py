@@ -96,7 +96,7 @@ def faithfulness_prompt(answer: Answer, passages: Sequence[Passage]) -> str:
     """The answer and every passage the generator was shown, numbered as
     it saw them."""
 
-    body = format_passages(passages, range(1, len(passages) + 1))
+    body = format_passages(passages)
     return f"Passages:\n\n{body}\n\nAnswer: {answer.text}"
 
 

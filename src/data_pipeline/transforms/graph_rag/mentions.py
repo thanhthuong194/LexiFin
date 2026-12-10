@@ -140,7 +140,7 @@ def _filer_names(company_name: str, cik: str) -> Gazetteer:
 
 
 @dataclass(frozen=True)
-class _Spans:
+class Spans:
     unit: TextUnit
     starts: list[int]
 
@@ -170,7 +170,7 @@ def find_mentions(
     overlapping a gazetteer or filer mention (or a higher-scored NER span),
     or without a capital letter, are dropped."""
 
-    spans = _Spans(unit, sentence_starts(unit.text))
+    spans = Spans(unit, sentence_starts(unit.text))
     found = _gazetteer_mentions(spans, gazetteer)
     if ner is not None:
         [predicted] = ner.predict([unit.text])
@@ -188,7 +188,7 @@ def find_mentions(
     return sorted(found, key=lambda m: (m.start, m.end))
 
 
-def _gazetteer_mentions(spans: _Spans, gazetteer: Gazetteer) -> list[Mention]:
+def _gazetteer_mentions(spans: Spans, gazetteer: Gazetteer) -> list[Mention]:
     """Gazetteer hits, then the filer's header name and pronouns."""
 
     unit, filer = spans.unit, cik_id(spans.unit.cik)

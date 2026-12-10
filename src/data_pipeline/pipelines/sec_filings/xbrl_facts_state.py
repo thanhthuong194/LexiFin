@@ -4,7 +4,6 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from pyiceberg.catalog import Catalog
 
@@ -27,8 +26,6 @@ from src.utils.logger import get_logger
 logger = get_logger(__name__)
 # A document's stored cell IDs and block IDs (non-table blocks), by XPath.
 ContentMaps = tuple[Mapping[str, str], Mapping[str, Sequence[str]]]
-
-StoredRows = Mapping[str, Sequence[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
