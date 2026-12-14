@@ -45,9 +45,9 @@ from typing import Any, Literal
 import ahocorasick  # type: ignore[import-not-found]
 
 from src.data_pipeline.storage.iceberg import (
+    iter_rows,
     open_gold_catalog_read_only,
     open_silver_catalog_read_only,
-    scan_batches,
 )
 
 EntryKind = Literal["name", "ticker"]
@@ -487,15 +487,15 @@ def read_source_entries(
         entries = ticker_entries(json.load(handle).values())
     with open_gold_catalog_read_only(gold_dir) as catalog:
         companies = catalog.load_table("graph_rag.companies")
-        entries += company_entries(_read(companies, ["cik", "company_name"]))
+        entries += company_entries(iter_rows(companies, ["cik", "company_name"]))
         members = catalog.load_table("graph_rag.members")
         columns = ["member_id", "cik", "label", "display_name", "role", "local_names"]
-        entries += member_entries(_read(members, columns))
+        entries += member_entries(iter_rows(members, columns))
     with open_silver_catalog_read_only(silver_dir) as catalog:
         headers = catalog.load_table("sec_filings.filing_entities")
         names = {
             (r["cik"], r["company_name"])
-            for r in _read(headers, ["cik", "company_name"])
+            for r in iter_rows(headers, ["cik", "company_name"])
         }
         entries += company_entries(
             {"cik": cik, "company_name": name} for cik, name in sorted(names)
@@ -503,8 +503,3 @@ def read_source_entries(
     with geo_path.open(encoding="utf-8", newline="") as handle:
         entries += geo_entries(csv.DictReader(handle))
     return entries
-
-
-def _read(table: Any, columns: list[str]) -> Iterator[dict[str, Any]]:
-    for batch in scan_batches(table, columns):
-        yield from batch.to_pylist()

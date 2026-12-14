@@ -12,7 +12,6 @@ from pyiceberg.table import Table
 
 from src.data_pipeline.contracts.sec_filings.content_blocks import (
     CONTENT_BLOCKS_ARROW_SCHEMA,
-    ContentBlockRecord,
 )
 from src.data_pipeline.contracts.sec_filings.documents import DocumentRecord
 from src.data_pipeline.contracts.sec_filings.sections import (
@@ -143,21 +142,15 @@ def _conflict(summary: NarrativeStageSummary, reason: str, **context: object) ->
 
 
 def _stored_state(
-    parent: DocumentRecord,
-    section_rows: Sequence[dict[str, Any]],
-    block_rows: Sequence[dict[str, Any]] | None,
+    parent: DocumentRecord, section_rows: Sequence[dict[str, Any]]
 ) -> tuple[list[SectionRecord], str | None]:
-    """Validate a document's stored rows; return its sections and any problem."""
+    """Validate a document's stored sections; return them and any problem."""
 
     try:
         sections = [SectionRecord.model_validate(row) for row in section_rows]
-        blocks = [ContentBlockRecord.model_validate(row) for row in block_rows or ()]
     except ValidationError as error:
         return [], f"stored row is invalid: {error.errors()[0]['msg']}"
-    problem = sections_problem(parent, sections)
-    if problem is None and block_rows is not None:
-        problem = narrative_problem(parent, sections, blocks)
-    return sections, problem
+    return sections, sections_problem(parent, sections)
 
 
 def _summary_problem(
@@ -347,9 +340,7 @@ def _read_resumed(
     rows = _read_groups(run.sections_table, parents)
     stored = {}
     for parent in parents:
-        sections, problem = _stored_state(
-            parent, rows.get(parent.document_id, ()), None
-        )
+        sections, problem = _stored_state(parent, rows.get(parent.document_id, ()))
         if problem is not None:
             _conflict(run.summary, problem, **document_context(parent))
         stored[parent.document_id] = sections

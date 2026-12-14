@@ -816,7 +816,6 @@ _WHOLE_YEAR = re.compile(
     re.IGNORECASE,
 )
 _FISCAL = re.compile(r"\bfy|\bfiscal\b|năm tài chính|tài khóa", re.IGNORECASE)
-_FORM = re.compile(r"\b(10-?k|10-?q|8-?k)s?\b", re.IGNORECASE)
 # Not "current"/"now": current assets, current liabilities.
 _LATEST = re.compile(
     r"\b(latest|most recent|newest)\b|gần nhất|gần đây nhất|mới nhất|hiện nay",

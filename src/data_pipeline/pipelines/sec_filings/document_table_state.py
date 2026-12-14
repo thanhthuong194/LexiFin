@@ -9,13 +9,9 @@ from typing import Any
 from pydantic import ValidationError
 
 from src.data_pipeline.contracts.sec_filings.content_blocks import ContentBlockRecord
-from src.data_pipeline.contracts.sec_filings.document_table_cells import (
-    DocumentTableCellRecord,
-)
 from src.data_pipeline.contracts.sec_filings.document_tables import DocumentTableRecord
 from src.data_pipeline.contracts.sec_filings.documents import DocumentRecord
 from src.data_pipeline.quality.sec_filings.document_tables import (
-    cells_problem,
     tables_problem,
 )
 from src.data_pipeline.quality.sec_filings.narrative import (
@@ -54,22 +50,14 @@ def stored_state(
     parent: DocumentRecord,
     blocks: Sequence[ContentBlockRecord],
     table_rows: Sequence[dict[str, Any]],
-    cell_rows: Sequence[dict[str, Any]] | None,
 ) -> tuple[list[DocumentTableRecord], str | None]:
-    """Validate a document's stored rows; return its tables and any problem.
-
-    With `cell_rows` None only the tables are judged.
-    """
+    """Validate a document's stored tables; return them and any problem."""
 
     try:
         tables = [DocumentTableRecord.model_validate(row) for row in table_rows]
-        cells = [DocumentTableCellRecord.model_validate(row) for row in cell_rows or ()]
     except ValidationError as error:
         return [], f"stored row is invalid: {error.errors()[0]['msg']}"
-    problem = tables_problem(parent, blocks, tables)
-    if problem is None and cell_rows is not None:
-        problem = cells_problem(blocks, tables, cells)
-    return tables, problem
+    return tables, tables_problem(parent, blocks, tables)
 
 
 @dataclass(frozen=True)

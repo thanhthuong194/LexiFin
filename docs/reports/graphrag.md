@@ -207,14 +207,12 @@ Quy mô ước tính trong đồ thị phục vụ: khoảng 2–5 triệu node 
 | Hệ sinh thái GraphRAG | Thư viện `neo4j-graphrag` chính chủ; LangChain và LlamaIndex tích hợp sẵn; có vector index | Ít hơn |
 | Thuật toán đồ thị | GDS (Leiden, PageRank), bản miễn phí giới hạn 4 lõi | nebula-algorithm chạy qua Spark |
 | Giấy phép | GPLv3, không có cluster (đủ cho dự án này) | Apache 2.0 |
-| Trong repo | Đã có trong `docker-compose.yml` | Chưa có |
 
 **Chọn Neo4j.** Quy mô LexiFin nhỏ hơn ngưỡng cần NebulaGraph hàng chục lần. NebulaGraph chỉ đáng chọn khi có hàng tỷ cạnh, cần cụm nhiều máy, hoặc ghi liên tục với tốc độ rất cao.
 
 Lưu ý phần cứng:
 - Đặt dữ liệu Neo4j và Qdrant trên ổ ext4/SSD trong máy, **không đặt trên ổ USB exFAT**: exFAT không có phân quyền và khóa file kiểu Linux, và ổ USB HDD chậm cho truy cập ngẫu nhiên.
 - RAM 15 GB của homepc phải chia cho Neo4j (heap 2–4 GB + page cache 4–6 GB) và Qdrant (~3–4 GB). Nếu không đủ thì đặt Neo4j trên máy GPU thuê hoặc máy công ty khi demo.
-- `docker-compose.yml` đang hardcode mật khẩu Neo4j và dùng image `latest`; cần sửa trước khi dùng thật.
 
 ## 10. Đánh giá
 

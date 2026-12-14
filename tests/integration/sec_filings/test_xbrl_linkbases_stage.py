@@ -46,11 +46,6 @@ FILINGS = [
 ]
 TEN_K_INSTANCE = "sec:0000320193-24-000123:xbrl:inline:default"
 NEW_FILING = ("0000320193", "10-K", "0000320193-26-000002", "20260105")
-# Every filing's extension schema embeds three labels of Revenue and one
-# statement role with a presentation (2 arcs), a calculation (1) and a
-# definition (3) network; each filing's schema is its own document, so its
-# labels are its own.
-PER_INSTANCE = {"labels": 3, "networks": 3, "relationships": 6}
 DIMENSION = "http://xbrl.org/int/dim/arcrole/"
 
 

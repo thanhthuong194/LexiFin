@@ -34,9 +34,9 @@ from src.data_pipeline.storage.graph_rag.tables import (
     replace_tables,
 )
 from src.data_pipeline.storage.iceberg import (
+    iter_rows,
     open_gold_catalog,
     open_silver_catalog_read_only,
-    scan_batches,
 )
 from src.data_pipeline.transforms.graph_rag.edges import build_edges
 from src.data_pipeline.transforms.graph_rag.extraction import (
@@ -511,11 +511,7 @@ def stored_tables(gold_dir: Path) -> dict[str, list[dict[str, Any]]]:
     with open_gold_catalog(gold_dir) as catalog:
         for spec, name in ((t.spec, t.name) for t in LAYER2_TABLES):
             tables[name] = (
-                [
-                    r
-                    for b in scan_batches(catalog.load_table(spec.identifier), None)
-                    for r in b.to_pylist()
-                ]
+                list(iter_rows(catalog.load_table(spec.identifier)))
                 if catalog.table_exists(spec.identifier)
                 else []
             )

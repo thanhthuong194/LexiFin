@@ -271,7 +271,6 @@ def _batch_plan(
             parent,
             blocks.get(parent.document_id, []),
             table_rows.get(parent.document_id, ()),
-            None,
         )
         if problem is not None:
             conflicts.append((document_context(parent), problem))
