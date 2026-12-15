@@ -166,7 +166,7 @@ erDiagram
 
 ## 6. Integrity audit
 
-One audit implementation (`quality/sec_filings/silver_audit*.py`; tables, keys and FKs declared in `silver_model.py`), run by the final `integrity` stage, `build_silver.py --check-only` and `scripts/sec_filings/audit_silver.py` (adds `--sample-per-form`, `--batch-size`, `--verify-source-hashes`). Read-only: the catalog is opened read-only, no tables are created, and table metadata plus catalog/warehouse file stats must be equal before and after. Memory does not grow with row count: Parquet files are read in batches, key/lineage/group columns go to a scratch DuckDB database on disk and are checked with SQL. Checks:
+One audit implementation (`quality/sec_filings/silver_audit*.py`; tables, keys and FKs declared in `silver_model.py`), run by the final `integrity` stage and by `scripts/sec_filings/audit_silver.py` (also `--sample-per-form`, `--batch-size`, `--verify-source-hashes`). Read-only: the catalog is opened read-only, no tables are created, and table metadata plus catalog/warehouse file stats must be equal before and after. Memory does not grow with row count: Parquet files are read in batches, key/lineage/group columns go to a scratch DuckDB database on disk and are checked with SQL. Checks:
 
 - the catalog has all 19 tables the code defines (unknown tables warn);
 - pydantic contract ↔ Arrow schema ↔ Iceberg schema (field IDs, types, nullability) ↔ each Parquet file's schema and field IDs; partition spec and rules version (the `lexifin.rules-version` table property, AGENTS.md) equal the code's; location, file/record counts match the snapshot summary;
@@ -267,7 +267,7 @@ join filings f on f.filing_id = d.filing_id where b.block_id = ?;
 ## 9. Performance (`data/`, 2026-10-07)
 
 - Full build (offline, warm taxonomy cache): ~41 min, peak RSS ~2.6 GB; the three XBRL stages take ~36 min (Arelle loads each instance's DTS). Rerun with no new Bronze: ~1.5 min, peak RSS ~0.75 GB; each table stage 2–5 s and ≤ 0.4 GB, integrity ~75 s. Stages read group summaries instead of rows and commit in batches, so memory follows batch size and group count, not row count (AGENTS.md).
-- Audit (`--check-only`, `integrity` stage, `audit_silver.py`): ~80 s, peak RSS ~0.7 GB (batch reads ~60 s, mostly per-row contract validation; SQL ~15 s; lineage of 3 sampled filings ~4 s), ~1.1 GB scratch on disk (SQLite scratch before the DuckDB switch).
+- Audit (`integrity` stage, `audit_silver.py`): ~80 s, peak RSS ~0.7 GB (batch reads ~60 s, mostly per-row contract validation; SQL ~15 s; lineage of 3 sampled filings ~4 s), ~1.1 GB scratch on disk (SQLite scratch before the DuckDB switch).
 - Size: ~98 MB of Parquet. Largest: `xbrl_relationships` (26 MB, 1 file), `xbrl_facts` (23 MB, 32 files from `bucket(32, instance_id)`), `xbrl_labels` (13 MB), `xbrl_concepts` (10 MB), `document_table_cells` (9 MB, 6 files by year). One snapshot per table.
 - Typical queries (DuckDB on Arrow, after loading the needed columns in ~0.4 s): 3–90 ms for queries 1–6 and 8, ~0.4–0.7 s for query 7 (DTS label filter).
 - Partitioning unchanged: data is small, year-partitioned tables have 6 files each; `xbrl_facts` has 32 small files (~0.7 MB) but no measured query pattern is slowed by it. Change partitioning only with a concrete query and measurements.

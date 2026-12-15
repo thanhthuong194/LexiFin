@@ -20,10 +20,7 @@ from src.data_pipeline.pipelines.sec_filings.silver_stages import (
     SILVER_STAGES,
     select_stages,
 )
-from src.data_pipeline.quality.sec_filings.silver_audit import (
-    AuditOptions,
-    audit_silver,
-)
+from src.data_pipeline.quality.sec_filings.silver_audit import AuditOptions
 from src.data_pipeline.transforms.sec_filings.xbrl_processor import ProcessorSettings
 from src.utils.logger import configure_logging
 
@@ -96,23 +93,11 @@ def parse_args() -> argparse.Namespace:
         "--to-stage", choices=names, help="Stop after this stage (default: integrity)"
     )
     parser.add_argument(
-        "--check-only",
-        action="store_true",
-        help="Only audit the existing Silver tables; write nothing",
-    )
-    parser.add_argument(
         "--list-stages",
         action="store_true",
         help="Print the stages in run order with their dependencies and tables",
     )
     args = parser.parse_args()
-    if args.check_only and (
-        args.from_stage
-        or args.to_stage
-        or args.allow_taxonomy_network
-        or args.xbrl_workers != 1
-    ):
-        parser.error("--check-only takes no stage range, taxonomy download or workers")
     if args.xbrl_workers < 1:
         parser.error("--xbrl-workers must be at least 1")
     if args.audit_workers < 1:
@@ -181,36 +166,22 @@ def _print_summary(summary: Mapping[str, Any]) -> None:
         "rows_inserted",
         "rows_skipped",
         "snapshot_changes",
-        "tables_discovered",
-        "total_rows_scanned",
         "integrity_checks_run",
         "integrity_checks_passed",
         "integrity_checks_failed",
-        "checks_passed",
-        "checks_warned",
-        "checks_failed",
-        "checks_skipped",
     ):
         if name in summary:
             print(f"{name}: {summary[name]}")
-    for label, key in (("failure", "failures"), ("warning", "warnings")):
-        for check in summary.get(key) or summary.get(f"integrity_{key}") or []:
+    for label, key in (("failure", "integrity_failures"), ("warning", "warnings")):
+        for check in summary[key] or []:
             print(f"{label}: {check}")
 
 
-def _audit_options(args: argparse.Namespace) -> AuditOptions:
-    return AuditOptions(
-        bronze_dir=args.bronze_dir,
-        work_dir=args.audit_work_dir,
-        workers=args.audit_workers,
-    )
-
-
 def main() -> int:
-    """Run the pipeline, or only its audit.
+    """Run the pipeline.
 
     Exit 0 on success, 1 when a stage is rejected or the audit finds errors,
-    2 on invalid arguments or, with --check-only, a missing Silver catalog.
+    2 on invalid arguments.
     """
 
     args = parse_args()
@@ -218,23 +189,17 @@ def main() -> int:
         _print_stages()
         return 0
     configure_logging()
-    if args.check_only:
-        try:
-            report = audit_silver(
-                args.data_dir,
-                _audit_options(args),
-            )
-        except FileNotFoundError:  # no catalog: logged as silver_integrity_failed
-            return 2
-        _print_summary(report.summary())
-        return 1 if report.status == "FAIL" else 0
     result = run_sec_filings_silver(
         args.data_dir,
         from_stage=args.from_stage,
         to_stage=args.to_stage,
         taxonomy=_taxonomy(args),
         bronze_dir=args.bronze_dir,
-        audit=_audit_options(args),
+        audit=AuditOptions(
+            bronze_dir=args.bronze_dir,
+            work_dir=args.audit_work_dir,
+            workers=args.audit_workers,
+        ),
     )
     _print_summary(result.summary())
     return 0 if result.completed else 1

@@ -15,6 +15,7 @@ import pytest
 from pyiceberg.expressions import EqualTo
 
 from scripts.sec_filings import query_silver
+from scripts.sec_filings.audit_silver import main as audit_main
 from scripts.sec_filings.build_silver import main
 from src.data_pipeline.pipelines.sec_filings import xbrl_instance_loading
 from src.data_pipeline.pipelines.sec_filings.bronze_to_silver import (
@@ -150,6 +151,11 @@ def silver(tmp_path: Path, write_sec_filing) -> Path:
 def _cli(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
     monkeypatch.setattr(sys, "argv", ["build_silver.py", *args])
     return main()
+
+
+def _audit_cli(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
+    monkeypatch.setattr(sys, "argv", ["audit_silver.py", *args])
+    return audit_main()
 
 
 def _snapshots(data_dir: Path) -> dict[str, int | None]:
@@ -484,7 +490,7 @@ def test_corrupted_state_fails_the_integrity_gate(
     )
     assert failure["sample_ids"] == (row["fact_id"],)
     assert _cli(monkeypatch, "--data-dir", str(silver)) == 1
-    assert _cli(monkeypatch, "--data-dir", str(silver), "--check-only") == 1
+    assert _audit_cli(monkeypatch, "--data-dir", str(silver)) == 1
 
 
 def test_bronze_and_silver_can_live_in_separate_directories(
@@ -507,18 +513,11 @@ def test_bronze_and_silver_can_live_in_separate_directories(
         "bronze/sec_filings/sec-edgar-filings/"
     )
     assert (
-        _cli(
-            monkeypatch,
-            "--data-dir",
-            str(silver),
-            "--bronze-dir",
-            str(bronze),
-            "--check-only",
-        )
+        _audit_cli(monkeypatch, "--data-dir", str(silver), "--bronze-dir", str(bronze))
         == 0
     )
     # Without its Bronze directory the audit cannot find the files.
-    assert _cli(monkeypatch, "--data-dir", str(silver), "--check-only") == 1
+    assert _audit_cli(monkeypatch, "--data-dir", str(silver)) == 1
 
 
 def test_xbrl_workers_build_the_same_rows(
@@ -551,12 +550,12 @@ def test_xbrl_workers_build_the_same_rows(
     assert _rows(serial, "sec_filings.xbrl_relationships")
 
 
-def test_check_only_reads_without_writing(
+def test_the_audit_cli_reads_without_writing(
     silver: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     snapshots, files = _snapshots(silver), _files(silver)
 
-    assert _cli(monkeypatch, "--data-dir", str(silver), "--check-only") == 0
+    assert _audit_cli(monkeypatch, "--data-dir", str(silver)) == 0
 
     assert _snapshots(silver) == snapshots
     assert _files(silver) == files

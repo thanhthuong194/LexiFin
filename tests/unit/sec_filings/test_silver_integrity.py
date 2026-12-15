@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sys
 from contextlib import closing
 from dataclasses import fields, replace
 from datetime import UTC, date, datetime
@@ -11,7 +10,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from scripts.sec_filings import build_silver
 from src.data_pipeline.pipelines.sec_filings.bronze_to_silver import SilverRunResult
 from src.data_pipeline.pipelines.sec_filings.silver_stages import (
     SILVER_STAGES,
@@ -35,7 +33,6 @@ from src.data_pipeline.quality.sec_filings.silver_model import (
     AUDITED_TABLES,
     SILVER_TABLES,
 )
-from src.data_pipeline.storage.iceberg import SilverTableSpec
 
 pytestmark = pytest.mark.unit
 
@@ -348,20 +345,3 @@ def test_failures_keep_a_bounded_sample_of_identifiers() -> None:
     assert check.sample_ids == tuple(f"id-{n}" for n in range(SAMPLE_IDS))
     summary = report.summary()
     assert (summary["checks_failed"], summary["status"]) == (1, "FAIL")
-
-
-def test_check_only_never_writes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def write(*args: object, **kwargs: object) -> None:
-        raise AssertionError("--check-only must not write")
-
-    monkeypatch.setattr(build_silver, "run_sec_filings_silver", write)
-    monkeypatch.setattr(SilverTableSpec, "open", write)
-    monkeypatch.setattr(
-        sys, "argv", ["build_silver.py", "--data-dir", str(tmp_path), "--check-only"]
-    )
-
-    # Without a Silver catalog there is nothing to audit: exit 2, nothing made.
-    assert build_silver.main() == 2
-    assert list(tmp_path.iterdir()) == []

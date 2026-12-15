@@ -108,4 +108,4 @@ WARNs are properties of SEC data, not defects:
 - EX-99 exhibit text (25,373 documents) not parsed.
 - No `companies` dimension table (name, ticker, sector).
 - 3.4% of facts (`ixt-sec`) have no normalized value.
-- The current code (rules versions, DuckDB audit) has not yet re-audited the 500-company Silver: run `build_silver.py --check-only` after `git pull` on `homepc`.
+- The current code (rules versions, DuckDB audit) has not yet re-audited the 500-company Silver: run `audit_silver.py` after `git pull` on `homepc`.
