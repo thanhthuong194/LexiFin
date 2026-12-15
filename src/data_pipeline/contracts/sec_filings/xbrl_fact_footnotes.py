@@ -3,33 +3,12 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 from src.data_pipeline.contracts.sec_filings.xbrl_core import canonical_sha256
 
-XBRL_FACT_FOOTNOTES_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("footnote_relation_id", pa.string(), nullable=False),
-        pa.field("fact_id", pa.string(), nullable=False),
-        pa.field("footnote_ordinal", pa.int32(), nullable=False),
-        pa.field("fact_footnote_count", pa.int32(), nullable=False),
-        pa.field("footnote_resource_id", pa.string(), nullable=False),
-        pa.field("footnote_text", pa.string(), nullable=False),
-        pa.field("footnote_html", pa.string(), nullable=True),
-        pa.field("role_uri", pa.string(), nullable=False),
-        pa.field("arcrole_uri", pa.string(), nullable=False),
-        pa.field("linkrole_uri", pa.string(), nullable=False),
-        pa.field("language", pa.string(), nullable=True),
-        pa.field("resource_label", pa.string(), nullable=True),
-        pa.field("source_xpath", pa.string(), nullable=False),
-        pa.field("arc_xpath", pa.string(), nullable=True),
-        pa.field("footnote_content_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 # What the footnote resource says, independent of the facts it is linked to.
 FOOTNOTE_CONTENT_FIELDS = (
     "footnote_text",
@@ -64,10 +43,10 @@ def footnote_content_sha256(values: dict[str, Any]) -> str:
 class XbrlFactFootnoteRecord(ContractModel):
     """One effective fact-footnote relationship of an XBRL fact.
 
-    Field order matches XBRL_FACT_FOOTNOTES_ARROW_SCHEMA. `footnote_text` is
-    the normalized text (may be empty) and `footnote_html` the inner markup,
-    null for plain text; `language` is the lowercase xml:lang in scope.
-    Ordinals 1..N order a fact's relationships; `fact_footnote_count` is N.
+    `footnote_text` is the normalized text (may be empty) and `footnote_html`
+    the inner markup, null for plain text; `language` is the lowercase xml:lang
+    in scope. Ordinals 1..N order a fact's relationships; `fact_footnote_count`
+    is N.
     """
 
     footnote_relation_id: str
@@ -107,3 +86,6 @@ class XbrlFactFootnoteRecord(ContractModel):
         if self.footnote_content_sha256 != footnote_content_sha256(self.model_dump()):
             raise ValueError("footnote_content_sha256 does not match the footnote")
         return self
+
+
+XBRL_FACT_FOOTNOTES_ARROW_SCHEMA = arrow_schema(XbrlFactFootnoteRecord)

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 from src.data_pipeline.contracts.sec_filings.xbrl_core import (
     CLARK_QNAME,
     canonical_sha256,
@@ -15,24 +14,6 @@ from src.data_pipeline.contracts.sec_filings.xbrl_core import (
 ContextElement = Literal["segment", "scenario"]
 MemberType = Literal["explicit", "typed"]
 
-XBRL_DIMENSIONS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("dimension_id", pa.string(), nullable=False),
-        pa.field("context_key", pa.string(), nullable=False),
-        pa.field("dimension_ordinal", pa.int32(), nullable=False),
-        pa.field("context_dimension_count", pa.int32(), nullable=False),
-        pa.field("context_element", pa.string(), nullable=False),
-        pa.field("dimension_concept_id", pa.string(), nullable=False),
-        pa.field("member_type", pa.string(), nullable=False),
-        pa.field("member_concept_id", pa.string(), nullable=True),
-        pa.field("typed_member_qname", pa.string(), nullable=True),
-        pa.field("typed_member_value", pa.string(), nullable=True),
-        pa.field("typed_member_xml", pa.string(), nullable=True),
-        pa.field("source_xpath", pa.string(), nullable=False),
-        pa.field("dimension_hash", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 # What a dimension states. Its position in the context, batch time and source
 # location are left out; the location is compared separately.
 DIMENSION_HASHED_FIELDS = (
@@ -61,10 +42,10 @@ def dimension_hash(values: dict[str, Any]) -> str:
 class XbrlDimensionRecord(ContractModel):
     """One explicit or typed dimension reported in a context's segment or scenario.
 
-    Field order matches XBRL_DIMENSIONS_ARROW_SCHEMA. An explicit dimension
-    has a member concept; a typed one the Clark QName, normalized text (may
-    be empty) and canonical XML of its member element. Ordinals 1..N follow
-    (context element, dimension QName); `context_dimension_count` is N.
+    An explicit dimension has a member concept; a typed one the Clark QName,
+    normalized text (may be empty) and canonical XML of its member element.
+    Ordinals 1..N follow (context element, dimension QName);
+    `context_dimension_count` is N.
     """
 
     dimension_id: str
@@ -110,3 +91,6 @@ class XbrlDimensionRecord(ContractModel):
         if self.dimension_hash != dimension_hash(self.model_dump()):
             raise ValueError("dimension_hash does not match the dimension")
         return self
+
+
+XBRL_DIMENSIONS_ARROW_SCHEMA = arrow_schema(XbrlDimensionRecord)

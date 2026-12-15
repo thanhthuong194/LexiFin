@@ -4,53 +4,16 @@ from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 from src.data_pipeline.contracts.sec_filings.xbrl_core import canonical_sha256
 from src.data_pipeline.contracts.sec_filings.xbrl_labels import is_dts_document_id
 
 LinkbaseType = Literal["presentation", "calculation", "definition"]
 LINKBASE_ORDER: dict[str, int] = {"presentation": 1, "calculation": 2, "definition": 3}
 
-XBRL_NETWORKS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("network_id", pa.string(), nullable=False),
-        pa.field("instance_id", pa.string(), nullable=False),
-        pa.field("network_ordinal", pa.int32(), nullable=False),
-        pa.field("instance_network_count", pa.int32(), nullable=False),
-        pa.field("linkbase_type", pa.string(), nullable=False),
-        pa.field("role_uri", pa.string(), nullable=False),
-        pa.field("role_definition", pa.string(), nullable=True),
-        pa.field("relationship_count", pa.int32(), nullable=False),
-        pa.field("network_hash", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
-XBRL_RELATIONSHIPS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("relationship_id", pa.string(), nullable=False),
-        pa.field("network_id", pa.string(), nullable=False),
-        pa.field("relationship_ordinal", pa.int32(), nullable=False),
-        pa.field("network_relationship_count", pa.int32(), nullable=False),
-        pa.field("source_concept_id", pa.string(), nullable=False),
-        pa.field("target_concept_id", pa.string(), nullable=False),
-        pa.field("arcrole_uri", pa.string(), nullable=False),
-        pa.field("order_value", pa.string(), nullable=False),
-        pa.field("weight", pa.string(), nullable=True),
-        pa.field("preferred_label_role", pa.string(), nullable=True),
-        pa.field("target_role_uri", pa.string(), nullable=True),
-        pa.field("context_element", pa.string(), nullable=True),
-        pa.field("is_closed", pa.bool_(), nullable=True),
-        pa.field("is_usable", pa.bool_(), nullable=True),
-        pa.field("source_document_id", pa.string(), nullable=False),
-        pa.field("source_xpath", pa.string(), nullable=False),
-        pa.field("relationship_hash", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 # What a relationship states and where its arc is; its ID is derived from it.
 RELATIONSHIP_HASHED_FIELDS = (
     "network_id",
@@ -119,9 +82,8 @@ def network_hash(values: dict[str, Any], relationship_hashes: Sequence[str]) -> 
 class XbrlNetworkRecord(ContractModel):
     """One network of effective relationships of an instance: linkbase type and role.
 
-    Field order matches XBRL_NETWORKS_ARROW_SCHEMA. Ordinals follow linkbase
-    type (presentation, calculation, definition), then role URI;
-    `network_hash` covers the ordered relationship hashes.
+    Ordinals follow linkbase type (presentation, calculation, definition), then
+    role URI; `network_hash` covers the ordered relationship hashes.
     """
 
     network_id: str
@@ -146,13 +108,15 @@ class XbrlNetworkRecord(ContractModel):
         return self
 
 
+XBRL_NETWORKS_ARROW_SCHEMA = arrow_schema(XbrlNetworkRecord)
+
+
 class XbrlRelationshipRecord(ContractModel):
     """One effective arc from a source to a target concept in a network.
 
-    Field order matches XBRL_RELATIONSHIPS_ARROW_SCHEMA. `order_value` and
-    `weight` are plain decimals; attributes that do not apply to the arc are
-    null. Ordinals follow source concept, order, target concept, arcrole and
-    arc location.
+    `order_value` and `weight` are plain decimals; attributes that do not apply
+    to the arc are null. Ordinals follow source concept, order, target concept,
+    arcrole and arc location.
     """
 
     relationship_id: str
@@ -190,3 +154,6 @@ class XbrlRelationshipRecord(ContractModel):
         ):
             raise ValueError("relationship_id must be derived from its hash")
         return self
+
+
+XBRL_RELATIONSHIPS_ARROW_SCHEMA = arrow_schema(XbrlRelationshipRecord)

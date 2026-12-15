@@ -3,11 +3,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 
 EntityRole = Literal[
     "filer",
@@ -19,46 +18,6 @@ EntityRole = Literal[
     "filed_for",
 ]
 
-FILING_ENTITIES_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("filing_entity_id", pa.string(), nullable=False),
-        pa.field("filing_id", pa.string(), nullable=False),
-        pa.field("filing_date", pa.date32(), nullable=False),
-        pa.field("entity_ordinal", pa.int32(), nullable=False),
-        pa.field("entity_role", pa.string(), nullable=False),
-        pa.field("source_role", pa.string(), nullable=False),
-        pa.field("cik", pa.string(), nullable=False),
-        pa.field("company_name", pa.string(), nullable=False),
-        pa.field("sic", pa.string(), nullable=True),
-        pa.field("sic_description", pa.string(), nullable=True),
-        pa.field("organization_name", pa.string(), nullable=True),
-        pa.field("ein", pa.string(), nullable=True),
-        pa.field("state_of_incorporation", pa.string(), nullable=True),
-        pa.field("fiscal_year_end", pa.string(), nullable=True),
-        pa.field("form_type", pa.string(), nullable=True),
-        pa.field("sec_act", pa.string(), nullable=True),
-        pa.field("file_number", pa.string(), nullable=True),
-        pa.field("film_number", pa.string(), nullable=True),
-        pa.field("business_street_1", pa.string(), nullable=True),
-        pa.field("business_street_2", pa.string(), nullable=True),
-        pa.field("business_city", pa.string(), nullable=True),
-        pa.field("business_state_or_country", pa.string(), nullable=True),
-        pa.field("business_zip", pa.string(), nullable=True),
-        pa.field("business_phone", pa.string(), nullable=True),
-        pa.field("mailing_street_1", pa.string(), nullable=True),
-        pa.field("mailing_street_2", pa.string(), nullable=True),
-        pa.field("mailing_city", pa.string(), nullable=True),
-        pa.field("mailing_state_or_country", pa.string(), nullable=True),
-        pa.field("mailing_zip", pa.string(), nullable=True),
-        pa.field("source_path", pa.string(), nullable=False),
-        pa.field("source_submission_sha256", pa.string(), nullable=False),
-        pa.field("entity_start_byte", pa.int64(), nullable=False),
-        pa.field("entity_end_byte", pa.int64(), nullable=False),
-        pa.field("entity_block_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
-
 
 def filing_entity_id_for(filing_id: str, entity_ordinal: int) -> str:
     """Return the internal key of the N-th entity-role block of a filing."""
@@ -69,12 +28,12 @@ def filing_entity_id_for(filing_id: str, entity_ordinal: int) -> str:
 class FilingEntityRecord(ContractModel):
     """One entity-role block (FILER, SUBJECT COMPANY, ...) of a filing's SEC header.
 
-    Field order matches FILING_ENTITIES_ARROW_SCHEMA. Values are the header's
-    text, trimmed; codes such as SIC, EIN, ZIP and fiscal year end (MMDD) stay
-    strings. The entity span is a zero-based byte range of the raw
-    `source_path` file from the role label up to the next entity block or the
-    end of the SEC header (start inclusive, end exclusive). Optional metadata
-    defaults to None because headers omit fields they do not have.
+    Values are the header's text, trimmed; codes such as SIC, EIN, ZIP and
+    fiscal year end (MMDD) stay strings. The entity span is a zero-based byte
+    range of the raw `source_path` file from the role label up to the next
+    entity block or the end of the SEC header (start inclusive, end exclusive).
+    Optional metadata defaults to None because headers omit fields they do not
+    have.
     """
 
     filing_entity_id: str
@@ -124,3 +83,6 @@ class FilingEntityRecord(ContractModel):
         if self.entity_start_byte >= self.entity_end_byte:
             raise ValueError("entity_start_byte must be before entity_end_byte")
         return self
+
+
+FILING_ENTITIES_ARROW_SCHEMA = arrow_schema(FilingEntityRecord)

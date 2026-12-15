@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import types
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field
+import pyarrow as pa
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NaiveDatetime
+
+INT32_MAX = 2**31 - 1
 
 FormType = Literal["10-K", "10-Q", "8-K"]
 
@@ -33,6 +37,59 @@ class ContractModel(BaseModel):
     """Base model that rejects fields outside the declared contract."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+def arrow_schema(model: type[BaseModel]) -> pa.Schema:
+    """The Arrow schema of a contract model, one field per model field in order.
+
+    `X | None` is nullable. `int` is int32 when it declares `le <= INT32_MAX`,
+    else int64; `AwareDatetime` is UTC microseconds, `NaiveDatetime` naive
+    microseconds; `Literal` is string; `list`/`tuple` is a list, `dict` a map.
+    """
+
+    return pa.schema(
+        [
+            pa.field(
+                name,
+                _arrow_type(info.annotation, info.metadata),
+                nullable=_is_optional(info.annotation),
+            )
+            for name, info in model.model_fields.items()
+        ]
+    )
+
+
+def _is_optional(annotation: Any) -> bool:
+    return get_origin(annotation) in (Union, types.UnionType) and type(None) in (
+        get_args(annotation)
+    )
+
+
+_PLAIN_TYPES: dict[Any, pa.DataType] = {
+    str: pa.string(),
+    bool: pa.bool_(),
+    date: pa.date32(),
+    AwareDatetime: pa.timestamp("us", tz="UTC"),
+    NaiveDatetime: pa.timestamp("us"),
+}
+
+
+def _arrow_type(annotation: Any, metadata: list[Any]) -> pa.DataType:
+    origin, args = get_origin(annotation), get_args(annotation)
+    if origin in (Union, types.UnionType):
+        (inner,) = [arg for arg in args if arg is not type(None)]
+        return _arrow_type(inner, metadata)
+    if origin is Literal:
+        return pa.string()
+    if origin in (list, tuple, dict):
+        items = [_arrow_type(arg, []) for arg in args if arg is not Ellipsis]
+        return pa.map_(*items) if origin is dict else pa.list_(items[0])
+    if annotation is int:
+        limits = [m.le for m in metadata if getattr(m, "le", None) is not None]
+        return pa.int32() if limits and limits[0] <= INT32_MAX else pa.int64()
+    if annotation not in _PLAIN_TYPES:
+        raise TypeError(f"no Arrow type for {annotation!r}")
+    return _PLAIN_TYPES[annotation]
 
 
 class IngestionRequest(ContractModel):

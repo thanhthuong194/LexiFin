@@ -3,41 +3,13 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
 from src.data_pipeline.contracts.sec_filings.content_blocks import sha256_text
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 
 RowGroup = Literal["header", "body", "footer", "unknown"]
-
-DOCUMENT_TABLE_CELLS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("cell_id", pa.string(), nullable=False),
-        pa.field("filing_id", pa.string(), nullable=False),
-        pa.field("document_id", pa.string(), nullable=False),
-        pa.field("table_id", pa.string(), nullable=False),
-        pa.field("filing_date", pa.date32(), nullable=False),
-        pa.field("cell_ordinal", pa.int32(), nullable=False),
-        pa.field("table_cell_count", pa.int32(), nullable=False),
-        pa.field("row_ordinal", pa.int32(), nullable=False),
-        pa.field("row_group", pa.string(), nullable=False),
-        pa.field("row_cell_ordinal", pa.int32(), nullable=False),
-        pa.field("column_ordinal", pa.int32(), nullable=False),
-        pa.field("rowspan", pa.int32(), nullable=False),
-        pa.field("colspan", pa.int32(), nullable=False),
-        pa.field("is_header", pa.bool_(), nullable=False),
-        pa.field("scope", pa.string(), nullable=True),
-        pa.field("text", pa.string(), nullable=False),
-        pa.field("text_length", pa.int64(), nullable=False),
-        pa.field("text_sha256", pa.string(), nullable=False),
-        pa.field("source_tag", pa.string(), nullable=False),
-        pa.field("source_xpath", pa.string(), nullable=False),
-        pa.field("source_document_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 
 
 def cell_id_for(table_id: str, cell_ordinal: int) -> str:
@@ -49,10 +21,10 @@ def cell_id_for(table_id: str, cell_ordinal: int) -> str:
 class DocumentTableCellRecord(ContractModel):
     """One visible physical `<td>`/`<th>` of a table, placed on its logical grid.
 
-    Field order matches DOCUMENT_TABLE_CELLS_ARROW_SCHEMA. Ordinals start at 1:
-    `cell_ordinal` in DOM order within the table, `row_ordinal` among the
-    table's physical rows, `column_ordinal` the first logical column the cell
-    covers. Empty cells keep `text=""`. `is_header` means a `<th>`.
+    Ordinals start at 1: `cell_ordinal` in DOM order within the table,
+    `row_ordinal` among the table's physical rows, `column_ordinal` the first
+    logical column the cell covers. Empty cells keep `text=""`. `is_header`
+    means a `<th>`.
     """
 
     cell_id: str
@@ -91,3 +63,6 @@ class DocumentTableCellRecord(ContractModel):
         if self.is_header != (self.source_tag == "th"):
             raise ValueError("is_header must be true exactly for <th> cells")
         return self
+
+
+DOCUMENT_TABLE_CELLS_ARROW_SCHEMA = arrow_schema(DocumentTableCellRecord)

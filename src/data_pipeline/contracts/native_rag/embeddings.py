@@ -6,8 +6,8 @@ from datetime import date
 import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 
 # |norm - 1| allowed for a stored (L2-normalized) vector.
 NORM_TOLERANCE = 1e-3

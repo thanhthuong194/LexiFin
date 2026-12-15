@@ -3,37 +3,14 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 
 SectionKind = Literal[
     "document", "table_of_contents", "part", "item", "signature", "exhibit_index"
 ]
-
-SECTIONS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("section_id", pa.string(), nullable=False),
-        pa.field("filing_id", pa.string(), nullable=False),
-        pa.field("document_id", pa.string(), nullable=False),
-        pa.field("filing_date", pa.date32(), nullable=False),
-        pa.field("section_ordinal", pa.int32(), nullable=False),
-        pa.field("document_section_count", pa.int32(), nullable=False),
-        pa.field("parent_section_id", pa.string(), nullable=True),
-        pa.field("section_kind", pa.string(), nullable=False),
-        pa.field("section_code", pa.string(), nullable=True),
-        pa.field("title", pa.string(), nullable=False),
-        pa.field("level", pa.int32(), nullable=False),
-        pa.field("start_block_ordinal", pa.int32(), nullable=False),
-        pa.field("end_block_ordinal", pa.int32(), nullable=False),
-        pa.field("source_xpath", pa.string(), nullable=True),
-        pa.field("source_document_sha256", pa.string(), nullable=False),
-        pa.field("section_text_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 
 
 def section_id_for(document_id: str, section_ordinal: int) -> str:
@@ -45,11 +22,11 @@ def section_id_for(document_id: str, section_ordinal: int) -> str:
 class SectionRecord(ContractModel):
     """One structural section (root, TOC, PART, ITEM, ...) of a narrative HTML document.
 
-    Field order matches SECTIONS_ARROW_SCHEMA. The block range is
-    [start_block_ordinal, end_block_ordinal): inclusive start, exclusive end,
-    covering descendant sections too. `section_text_sha256` hashes the
-    newline-joined text of every block in that range. The root section
-    (ordinal 1, kind `document`) has no parent, code or source XPath.
+    The block range is [start_block_ordinal, end_block_ordinal): inclusive
+    start, exclusive end, covering descendant sections too.
+    `section_text_sha256` hashes the newline-joined text of every block in that
+    range. The root section (ordinal 1, kind `document`) has no parent, code or
+    source XPath.
     """
 
     section_id: str
@@ -93,3 +70,6 @@ class SectionRecord(ContractModel):
         elif not (self.parent_section_id and self.section_code and self.source_xpath):
             raise ValueError("detected sections need a parent, a code and an xpath")
         return self
+
+
+SECTIONS_ARROW_SCHEMA = arrow_schema(SectionRecord)

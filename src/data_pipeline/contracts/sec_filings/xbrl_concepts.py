@@ -4,10 +4,9 @@ import hashlib
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
+from src.data_pipeline.contracts.ingestion import ContractModel, arrow_schema
 from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 from src.data_pipeline.contracts.sec_filings.xbrl_core import (
     CLARK_QNAME,
@@ -16,24 +15,6 @@ from src.data_pipeline.contracts.sec_filings.xbrl_core import (
 
 ConceptPeriodType = Literal["instant", "duration"]
 Balance = Literal["debit", "credit"]
-
-XBRL_CONCEPTS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("concept_id", pa.string(), nullable=False),
-        pa.field("namespace_uri", pa.string(), nullable=False),
-        pa.field("local_name", pa.string(), nullable=False),
-        pa.field("data_type", pa.string(), nullable=True),
-        pa.field("substitution_group", pa.string(), nullable=True),
-        pa.field("period_type", pa.string(), nullable=True),
-        pa.field("balance", pa.string(), nullable=True),
-        pa.field("is_abstract", pa.bool_(), nullable=False),
-        pa.field("is_nillable", pa.bool_(), nullable=False),
-        pa.field("is_extension", pa.bool_(), nullable=False),
-        pa.field("source_schema_uri", pa.string(), nullable=False),
-        pa.field("concept_definition_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 
 
 def concept_id_for(namespace_uri: str, local_name: str) -> str:
@@ -68,10 +49,10 @@ class ConceptDefinition:
 class XbrlConceptRecord(ContractModel):
     """One concept of the global dictionary, keyed by expanded QName.
 
-    Field order matches XBRL_CONCEPTS_ARROW_SCHEMA. `source_schema_uri` is the
-    schema it was first read from (a URL, or the filing's schema file name);
-    `is_extension` marks concepts of a filing's own extension taxonomy. Both
-    are lineage and left out of `concept_definition_sha256`.
+    `source_schema_uri` is the schema it was first read from (a URL, or the
+    filing's schema file name); `is_extension` marks concepts of a filing's own
+    extension taxonomy. Both are lineage and left out of
+    `concept_definition_sha256`.
     """
 
     concept_id: str
@@ -112,3 +93,6 @@ class XbrlConceptRecord(ContractModel):
         if self.concept_definition_sha256 != self.definition().sha256():
             raise ValueError("concept_definition_sha256 does not match the definition")
         return self
+
+
+XBRL_CONCEPTS_ARROW_SCHEMA = arrow_schema(XbrlConceptRecord)

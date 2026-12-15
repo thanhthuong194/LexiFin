@@ -3,11 +3,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 
 DocumentRole = Literal[
     "primary_document",
@@ -25,30 +24,6 @@ DocumentRole = Literal[
 
 ContentKind = Literal["html", "xml", "json", "text", "graphic", "binary", "unknown"]
 
-DOCUMENTS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("document_id", pa.string(), nullable=False),
-        pa.field("filing_id", pa.string(), nullable=False),
-        pa.field("filing_date", pa.date32(), nullable=False),
-        pa.field("document_ordinal", pa.int32(), nullable=False),
-        pa.field("sequence", pa.string(), nullable=True),
-        pa.field("document_type", pa.string(), nullable=False),
-        pa.field("filename", pa.string(), nullable=True),
-        pa.field("description", pa.string(), nullable=True),
-        pa.field("role", pa.string(), nullable=False),
-        pa.field("content_kind", pa.string(), nullable=False),
-        pa.field("source_path", pa.string(), nullable=False),
-        pa.field("source_submission_sha256", pa.string(), nullable=False),
-        pa.field("document_start_byte", pa.int64(), nullable=False),
-        pa.field("document_end_byte", pa.int64(), nullable=False),
-        pa.field("content_start_byte", pa.int64(), nullable=True),
-        pa.field("content_end_byte", pa.int64(), nullable=True),
-        pa.field("content_size_bytes", pa.int64(), nullable=False),
-        pa.field("content_sha256", pa.string(), nullable=True),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
-
 
 def document_id_for(filing_id: str, document_ordinal: int) -> str:
     """Return the internal key of the N-th `<DOCUMENT>` block of a filing."""
@@ -59,11 +34,11 @@ def document_id_for(filing_id: str, document_ordinal: int) -> str:
 class DocumentRecord(ContractModel):
     """One `<DOCUMENT>` block of a full submission in `sec_filings.documents`.
 
-    Field order matches DOCUMENTS_ARROW_SCHEMA. Offsets are zero-based byte
-    positions in the raw `source_path` file, start inclusive and end exclusive:
-    the document span covers `<DOCUMENT>` through `</DOCUMENT>`, the content
-    span covers the exact bytes between `<TEXT>` and `</TEXT>`. A block without
-    `<TEXT>` has null content offsets and checksum and a content size of 0.
+    Offsets are zero-based byte positions in the raw `source_path` file, start
+    inclusive and end exclusive: the document span covers `<DOCUMENT>` through
+    `</DOCUMENT>`, the content span covers the exact bytes between `<TEXT>` and
+    `</TEXT>`. A block without `<TEXT>` has null content offsets and checksum
+    and a content size of 0.
     """
 
     document_id: str
@@ -107,3 +82,6 @@ class DocumentRecord(ContractModel):
                 "content_size_bytes must equal content_end - content_start"
             )
         return self
+
+
+DOCUMENTS_ARROW_SCHEMA = arrow_schema(DocumentRecord)

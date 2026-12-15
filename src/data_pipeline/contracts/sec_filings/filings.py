@@ -2,32 +2,16 @@ from __future__ import annotations
 
 from datetime import date
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, NaiveDatetime, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel, FormType
+from src.data_pipeline.contracts.ingestion import (
+    INT32_MAX,
+    ContractModel,
+    FormType,
+    arrow_schema,
+)
 
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
-INT32_MAX = 2**31 - 1
-
-FILINGS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("filing_id", pa.string(), nullable=False),
-        pa.field("accession_number", pa.string(), nullable=False),
-        pa.field("cik", pa.string(), nullable=False),
-        pa.field("form", pa.string(), nullable=False),
-        pa.field("filing_date", pa.date32(), nullable=False),
-        pa.field("report_date", pa.date32(), nullable=True),
-        pa.field("accepted_at", pa.timestamp("us"), nullable=True),
-        pa.field("public_document_count", pa.int32(), nullable=True),
-        pa.field("full_submission_path", pa.string(), nullable=False),
-        pa.field("primary_document_path", pa.string(), nullable=True),
-        pa.field("full_submission_sha256", pa.string(), nullable=False),
-        pa.field("primary_document_sha256", pa.string(), nullable=True),
-        pa.field("ingestion_run_id", pa.string(), nullable=True),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 
 
 def filing_id_for(accession_number: str) -> str:
@@ -39,9 +23,9 @@ def filing_id_for(accession_number: str) -> str:
 class FilingRecord(ContractModel):
     """One SEC submission (one accession number) in Silver `sec_filings.filings`.
 
-    Field order matches FILINGS_ARROW_SCHEMA. Paths are POSIX paths relative
-    to the data directory. `accepted_at` is the naive EDGAR acceptance time
-    as written in the header; `processed_at` is the Silver batch time.
+    Paths are POSIX paths relative to the data directory. `accepted_at` is the
+    naive EDGAR acceptance time as written in the header; `processed_at` is the
+    Silver batch time.
     """
 
     filing_id: str
@@ -68,3 +52,6 @@ class FilingRecord(ContractModel):
         ):
             raise ValueError("primary document path and checksum must both be set")
         return self
+
+
+FILINGS_ARROW_SCHEMA = arrow_schema(FilingRecord)

@@ -3,11 +3,10 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 from src.data_pipeline.contracts.sec_filings.xbrl_core import (
     CLARK_QNAME,
     canonical_sha256,
@@ -16,37 +15,6 @@ from src.data_pipeline.contracts.sec_filings.xbrl_networks import plain_decimal
 
 FactKind = Literal["numeric", "non_numeric", "fraction"]
 
-XBRL_FACTS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("fact_id", pa.string(), nullable=False),
-        pa.field("instance_id", pa.string(), nullable=False),
-        pa.field("document_id", pa.string(), nullable=False),
-        pa.field("concept_id", pa.string(), nullable=False),
-        pa.field("context_key", pa.string(), nullable=False),
-        pa.field("unit_key", pa.string(), nullable=True),
-        pa.field("block_id", pa.string(), nullable=True),
-        pa.field("cell_id", pa.string(), nullable=True),
-        pa.field("source_fact_id", pa.string(), nullable=True),
-        pa.field("fact_kind", pa.string(), nullable=False),
-        pa.field("raw_value", pa.string(), nullable=True),
-        pa.field("normalized_value", pa.string(), nullable=True),
-        pa.field("numeric_value", pa.string(), nullable=True),
-        pa.field("is_nil", pa.bool_(), nullable=False),
-        pa.field("is_hidden", pa.bool_(), nullable=False),
-        pa.field("decimals", pa.string(), nullable=True),
-        pa.field("precision", pa.string(), nullable=True),
-        pa.field("scale", pa.int32(), nullable=True),
-        pa.field("sign", pa.string(), nullable=True),
-        pa.field("format", pa.string(), nullable=True),
-        pa.field("escape", pa.bool_(), nullable=True),
-        pa.field("xml_language", pa.string(), nullable=True),
-        pa.field("continuation_refs", pa.list_(pa.string()), nullable=False),
-        pa.field("source_xpath", pa.string(), nullable=False),
-        pa.field("fact_order", pa.int64(), nullable=False),
-        pa.field("fact_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 # Source and semantic fields of a fact occurrence. Its key, batch time and
 # block/cell alignment (an enrichment that a narrative rebuild may change)
 # are left out.
@@ -110,14 +78,13 @@ def canonical_decimal(value: str) -> str | None:
 class XbrlFactRecord(ContractModel):
     """One fact occurrence of a logical instance; equal facts stay separate rows.
 
-    Field order matches XBRL_FACTS_ARROW_SCHEMA. `raw_value` is the source
-    text (continuations joined; "numerator/denominator" for a fraction) before
-    format, scale and sign; `normalized_value` is the processor's value after
-    them (null when it cannot apply the format), and
-    `numeric_value` its exact plain decimal for finite numeric facts.
-    `escape` and `xml_language` (the language in scope) only qualify
-    nonnumeric facts. At most one of `block_id` and `cell_id` locates the
-    fact in narrative content. `fact_sha256` hashes FACT_HASHED_FIELDS.
+    `raw_value` is the source text (continuations joined;
+    "numerator/denominator" for a fraction) before format, scale and sign;
+    `normalized_value` is the processor's value after them (null when it cannot
+    apply the format), and `numeric_value` its exact plain decimal for finite
+    numeric facts. `escape` and `xml_language` (the language in scope) only
+    qualify nonnumeric facts. At most one of `block_id` and `cell_id` locates
+    the fact in narrative content. `fact_sha256` hashes FACT_HASHED_FIELDS.
     """
 
     fact_id: str
@@ -172,3 +139,6 @@ class XbrlFactRecord(ContractModel):
         if self.fact_sha256 != fact_sha256(self.model_dump()):
             raise ValueError("fact_sha256 does not match the fact")
         return self
+
+
+XBRL_FACTS_ARROW_SCHEMA = arrow_schema(XbrlFactRecord)

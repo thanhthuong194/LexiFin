@@ -11,7 +11,6 @@ from src.data_pipeline.connectors.sec_filings.bronze import discover_filings
 from src.data_pipeline.contracts.ingestion import FilingManifestEntry, RawArtifact
 from src.data_pipeline.contracts.sec_filings.filings import (
     FILINGS_ARROW_SCHEMA,
-    FilingRecord,
 )
 from src.data_pipeline.storage.bronze import SecBronze
 from src.data_pipeline.transforms.sec_filings.filings import (
@@ -295,7 +294,6 @@ def test_record_fields_match_exact_arrow_schema(
 
     rows = pa.Table.from_pylist([record.model_dump()], schema=FILINGS_ARROW_SCHEMA)
 
-    assert list(FilingRecord.model_fields) == FILINGS_ARROW_SCHEMA.names
     assert rows.schema.equals(FILINGS_ARROW_SCHEMA)
     assert [(f.name, str(f.type), f.nullable) for f in FILINGS_ARROW_SCHEMA] == [
         ("filing_id", "string", False),

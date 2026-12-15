@@ -3,31 +3,13 @@ from __future__ import annotations
 import unicodedata
 from typing import Any
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
+from src.data_pipeline.contracts.ingestion import ContractModel, arrow_schema
 from src.data_pipeline.contracts.sec_filings.content_blocks import sha256_text
 from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 from src.data_pipeline.contracts.sec_filings.xbrl_core import canonical_sha256
 
-XBRL_LABELS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("label_id", pa.string(), nullable=False),
-        pa.field("concept_id", pa.string(), nullable=False),
-        pa.field("label_resource_id", pa.string(), nullable=False),
-        pa.field("role_uri", pa.string(), nullable=False),
-        pa.field("language", pa.string(), nullable=True),
-        pa.field("label_text", pa.string(), nullable=False),
-        pa.field("resource_label", pa.string(), nullable=True),
-        pa.field("linkrole_uri", pa.string(), nullable=False),
-        pa.field("source_document_id", pa.string(), nullable=False),
-        pa.field("source_xpath", pa.string(), nullable=False),
-        pa.field("arc_xpath", pa.string(), nullable=True),
-        pa.field("label_text_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 # What makes one concept-label relationship: the concept, the resource and
 # its content, and where the relationship is declared.
 LABEL_IDENTITY_FIELDS = (
@@ -74,10 +56,10 @@ def is_dts_document_id(value: str) -> bool:
 class XbrlLabelRecord(ContractModel):
     """One effective relationship from a concept to a label resource.
 
-    Field order matches XBRL_LABELS_ARROW_SCHEMA. Labels are shared by every
-    DTS that holds the same resource: a filing's own files are identified by
-    their document_id, published taxonomy files by URL. `label_text` is
-    normalized (may be empty) and `language` the lowercase xml:lang in scope.
+    Labels are shared by every DTS that holds the same resource: a filing's own
+    files are identified by their document_id, published taxonomy files by URL.
+    `label_text` is normalized (may be empty) and `language` the lowercase
+    xml:lang in scope.
     """
 
     label_id: str
@@ -111,3 +93,6 @@ class XbrlLabelRecord(ContractModel):
         if self.label_id != label_id_for(self.model_dump()):
             raise ValueError("label_id must be derived from the relationship")
         return self
+
+
+XBRL_LABELS_ARROW_SCHEMA = arrow_schema(XbrlLabelRecord)

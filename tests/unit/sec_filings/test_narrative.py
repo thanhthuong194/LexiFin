@@ -9,12 +9,10 @@ import pytest
 
 from src.data_pipeline.contracts.sec_filings.content_blocks import (
     CONTENT_BLOCKS_ARROW_SCHEMA,
-    ContentBlockRecord,
 )
 from src.data_pipeline.contracts.sec_filings.documents import DocumentRecord
 from src.data_pipeline.contracts.sec_filings.sections import (
     SECTIONS_ARROW_SCHEMA,
-    SectionRecord,
 )
 from src.data_pipeline.quality.sec_filings.narrative import (
     narrative_problem,
@@ -739,8 +737,6 @@ def test_records_match_exact_arrow_schemas() -> None:
         [b.model_dump() for b in narrative.blocks], schema=CONTENT_BLOCKS_ARROW_SCHEMA
     )
 
-    assert list(SectionRecord.model_fields) == SECTIONS_ARROW_SCHEMA.names
-    assert list(ContentBlockRecord.model_fields) == CONTENT_BLOCKS_ARROW_SCHEMA.names
     assert sections.schema.equals(SECTIONS_ARROW_SCHEMA)
     assert blocks.schema.equals(CONTENT_BLOCKS_ARROW_SCHEMA)
 

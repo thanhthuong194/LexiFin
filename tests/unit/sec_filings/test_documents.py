@@ -347,7 +347,6 @@ def test_records_match_exact_documents_arrow_schema() -> None:
         [record.model_dump() for record in records], schema=DOCUMENTS_ARROW_SCHEMA
     )
 
-    assert list(DocumentRecord.model_fields) == DOCUMENTS_ARROW_SCHEMA.names
     assert rows.schema.equals(DOCUMENTS_ARROW_SCHEMA)
     assert [(f.name, str(f.type), f.nullable) for f in DOCUMENTS_ARROW_SCHEMA] == [
         ("document_id", "string", False),

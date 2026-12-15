@@ -7,61 +7,15 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Literal
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
 from src.data_pipeline.contracts.sec_filings.content_blocks import sha256_text
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 
 PeriodType = Literal["instant", "duration", "forever"]
 UnitKind = Literal["simple", "divide"]
 
-XBRL_INSTANCES_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("instance_id", pa.string(), nullable=False),
-        pa.field("filing_id", pa.string(), nullable=False),
-        pa.field("target_name", pa.string(), nullable=True),
-        pa.field("is_inline", pa.bool_(), nullable=False),
-        pa.field("source_document_ids", pa.list_(pa.string()), nullable=False),
-        pa.field("schema_refs", pa.list_(pa.string()), nullable=False),
-        pa.field("namespace_map", pa.map_(pa.string(), pa.string()), nullable=False),
-        pa.field("fact_count", pa.int64(), nullable=False),
-        pa.field("context_count", pa.int32(), nullable=False),
-        pa.field("unit_count", pa.int32(), nullable=False),
-        pa.field("source_set_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
-XBRL_CONTEXTS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("context_key", pa.string(), nullable=False),
-        pa.field("instance_id", pa.string(), nullable=False),
-        pa.field("context_ref", pa.string(), nullable=False),
-        pa.field("entity_identifier_scheme", pa.string(), nullable=False),
-        pa.field("entity_identifier", pa.string(), nullable=False),
-        pa.field("period_type", pa.string(), nullable=False),
-        pa.field("start_date", pa.date32(), nullable=True),
-        pa.field("end_date", pa.date32(), nullable=True),
-        pa.field("instant_date", pa.date32(), nullable=True),
-        pa.field("segment_xml", pa.string(), nullable=True),
-        pa.field("scenario_xml", pa.string(), nullable=True),
-        pa.field("context_hash", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
-XBRL_UNITS_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("unit_key", pa.string(), nullable=False),
-        pa.field("instance_id", pa.string(), nullable=False),
-        pa.field("unit_ref", pa.string(), nullable=False),
-        pa.field("unit_kind", pa.string(), nullable=False),
-        pa.field("numerator_measures", pa.list_(pa.string()), nullable=False),
-        pa.field("denominator_measures", pa.list_(pa.string()), nullable=False),
-        pa.field("normalized_expression", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
 # An expanded QName (a measure, type or format) in Clark notation:
 # {namespace-uri}local-name.
 CLARK_QNAME = re.compile(r"\{[^{}\s]+\}[^{}\s:]+")
@@ -146,10 +100,9 @@ def unit_expression(numerators: Sequence[str], denominators: Sequence[str]) -> s
 class XbrlInstanceRecord(ContractModel):
     """One logical XBRL instance of a filing: an Inline target or an XML instance.
 
-    Field order matches XBRL_INSTANCES_ARROW_SCHEMA. `source_document_ids`
-    lists every representation (Inline documents and merged XML) by document
-    ordinal; `source_set_sha256` hashes them with their content hashes. The
-    counts are the expected context, unit and fact rows.
+    `source_document_ids` lists every representation (Inline documents and
+    merged XML) by document ordinal; `source_set_sha256` hashes them with their
+    content hashes. The counts are the expected context, unit and fact rows.
     """
 
     instance_id: str
@@ -189,12 +142,15 @@ class XbrlInstanceRecord(ContractModel):
         return self
 
 
+XBRL_INSTANCES_ARROW_SCHEMA = arrow_schema(XbrlInstanceRecord)
+
+
 class XbrlContextRecord(ContractModel):
     """One context of a logical instance, with its period and dimensional XML.
 
-    Field order matches XBRL_CONTEXTS_ARROW_SCHEMA. Dates are the source's
-    lexical dates; `segment_xml` and `scenario_xml` are canonical XML (see
-    `canonical_xml`), and `context_hash` hashes the definition without its ID.
+    Dates are the source's lexical dates; `segment_xml` and `scenario_xml` are
+    canonical XML (see `canonical_xml`), and `context_hash` hashes the
+    definition without its ID.
     """
 
     context_key: str
@@ -243,11 +199,14 @@ class XbrlContextRecord(ContractModel):
         return self
 
 
+XBRL_CONTEXTS_ARROW_SCHEMA = arrow_schema(XbrlContextRecord)
+
+
 class XbrlUnitRecord(ContractModel):
     """One unit of a logical instance; measures are sorted Clark-notation QNames.
 
-    Field order matches XBRL_UNITS_ARROW_SCHEMA. A simple unit has only
-    numerator measures (several multiply); a divide unit has both.
+    A simple unit has only numerator measures (several multiply); a divide unit
+    has both.
     """
 
     unit_key: str
@@ -273,3 +232,6 @@ class XbrlUnitRecord(ContractModel):
         if self.normalized_expression != unit_expression(*measures):
             raise ValueError("normalized_expression does not match the measures")
         return self
+
+
+XBRL_UNITS_ARROW_SCHEMA = arrow_schema(XbrlUnitRecord)

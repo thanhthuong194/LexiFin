@@ -2,32 +2,10 @@ from __future__ import annotations
 
 from datetime import date
 
-import pyarrow as pa
 from pydantic import AwareDatetime, Field, model_validator
 
-from src.data_pipeline.contracts.ingestion import ContractModel
-from src.data_pipeline.contracts.sec_filings.filings import INT32_MAX, SHA256_PATTERN
-
-DOCUMENT_TABLES_ARROW_SCHEMA = pa.schema(
-    [
-        pa.field("table_id", pa.string(), nullable=False),
-        pa.field("block_id", pa.string(), nullable=False),
-        pa.field("filing_id", pa.string(), nullable=False),
-        pa.field("document_id", pa.string(), nullable=False),
-        pa.field("filing_date", pa.date32(), nullable=False),
-        pa.field("table_ordinal", pa.int32(), nullable=False),
-        pa.field("document_table_count", pa.int32(), nullable=False),
-        pa.field("caption", pa.string(), nullable=True),
-        pa.field("row_count", pa.int32(), nullable=False),
-        pa.field("column_count", pa.int32(), nullable=False),
-        pa.field("cell_count", pa.int32(), nullable=False),
-        pa.field("header_cell_count", pa.int32(), nullable=False),
-        pa.field("source_xpath", pa.string(), nullable=False),
-        pa.field("source_document_sha256", pa.string(), nullable=False),
-        pa.field("table_content_sha256", pa.string(), nullable=False),
-        pa.field("processed_at", pa.timestamp("us", tz="UTC"), nullable=False),
-    ]
-)
+from src.data_pipeline.contracts.ingestion import INT32_MAX, ContractModel, arrow_schema
+from src.data_pipeline.contracts.sec_filings.filings import SHA256_PATTERN
 
 
 def table_id_for(block_id: str) -> str:
@@ -39,12 +17,12 @@ def table_id_for(block_id: str) -> str:
 class DocumentTableRecord(ContractModel):
     """One HTML `<table>` of a narrative document; its parent is a `table` block.
 
-    Field order matches DOCUMENT_TABLES_ARROW_SCHEMA. `table_ordinal` orders the
-    document's table blocks by block ordinal. `row_count` and `cell_count`
-    count visible physical rows and cells (hidden ones, such as
-    `display:none`, are never rendered and not stored); `column_count` is the
-    logical width after row/column spans. `table_content_sha256` hashes the
-    caption, size and ordered cells as canonical JSON.
+    `table_ordinal` orders the document's table blocks by block ordinal.
+    `row_count` and `cell_count` count visible physical rows and cells (hidden
+    ones, such as `display:none`, are never rendered and not stored);
+    `column_count` is the logical width after row/column spans.
+    `table_content_sha256` hashes the caption, size and ordered cells as
+    canonical JSON.
     """
 
     table_id: str
@@ -73,3 +51,6 @@ class DocumentTableRecord(ContractModel):
         if self.header_cell_count > self.cell_count:
             raise ValueError("header_cell_count exceeds cell_count")
         return self
+
+
+DOCUMENT_TABLES_ARROW_SCHEMA = arrow_schema(DocumentTableRecord)

@@ -9,7 +9,6 @@ import pytest
 
 from src.data_pipeline.contracts.sec_filings.filing_entities import (
     FILING_ENTITIES_ARROW_SCHEMA,
-    FilingEntityRecord,
 )
 from src.data_pipeline.contracts.sec_filings.filings import FilingRecord
 from src.data_pipeline.transforms.sec_filings.filing_entities import (
@@ -335,7 +334,6 @@ def test_records_match_exact_filing_entities_arrow_schema(tmp_path: Path) -> Non
         schema=FILING_ENTITIES_ARROW_SCHEMA,
     )
 
-    assert list(FilingEntityRecord.model_fields) == FILING_ENTITIES_ARROW_SCHEMA.names
     assert rows.schema.equals(FILING_ENTITIES_ARROW_SCHEMA)
     required = {
         "filing_entity_id",
