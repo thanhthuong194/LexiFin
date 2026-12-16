@@ -115,6 +115,8 @@ def test_display_names() -> None:
     assert display_name("PFIZER INC") == "Pfizer"
     assert display_name("ASML HOLDING NV") == "ASML"
     assert display_name("AMAZON.COM, INC.") == "Amazon.com"
+    assert display_name("AMAZON COM INC") == "Amazon.com"
+    assert display_name("Overstock com Inc") == "Overstock com"  # mixed case kept
     assert display_name("NVIDIA CORP /DE/") == "Nvidia"
     assert display_name("KLA CORP") == "KLA"
     assert display_name("BANK OF AMERICA CORP /DE/") == "Bank of America"

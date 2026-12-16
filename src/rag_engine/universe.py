@@ -18,6 +18,8 @@ _LEGAL_TAIL = re.compile(
     re.IGNORECASE,
 )
 _LOWER_WORDS = frozenset({"and", "of", "the", "for", "&"})
+# SEC conformed names drop the dot of a `.com` name: `AMAZON COM INC`.
+_DOT_COM = re.compile(r"\s+COM$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,9 +35,11 @@ class CompanyProfile:
 def display_name(name: str) -> str:
     """A name as people write it: legal tail dropped (`PFIZER INC` ->
     `Pfizer`, `ASML HOLDING NV` -> `ASML`); all-caps names title-cased,
-    keeping words of up to 3 letters as acronyms (`KLA`)."""
+    keeping words of up to 3 letters as acronyms (`KLA`); a trailing `COM`
+    gets its dot back (`AMAZON COM INC` -> `Amazon.com`)."""
 
     short = _LEGAL_TAIL.sub("", name).strip(" ,") or name
+    short = _DOT_COM.sub(".COM", short)
     if not short.isupper() or (" " not in short and len(short) <= 4):
         return short  # mixed case as filed, or a lone acronym (`ASML`)
     words = []
