@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
-from src.evals.graph_data import Directory, GraphTables
+from src.evals.graph_data import Directory, GraphTables, graph_tables
 from src.evals.graph_templates import (
     COHORT_MAX,
     COHORT_MIN,
@@ -10,6 +12,7 @@ from src.evals.graph_templates import (
     SET_MAX_SHARE,
     SET_MIN,
     TEMPLATES,
+    _revenue_of,
     answer_for,
     cohort_of,
     cohorts,
@@ -39,6 +42,7 @@ from tests.unit.evals.graph_world import (
     W2,
     W3,
     world_directory,
+    world_rows,
     world_tables,
 )
 
@@ -124,6 +128,91 @@ def test_segments_scoped_to_fy_filing_and_sum_checked() -> None:
     assert labels(result) == ["Cloud", "Personal Computing", "Productivity"]
     assert result.excluded == (f"{W1}:Segment:corporateandother",)
     assert answer("segments_of", cik=S3, fiscal_year="2024") is None  # 70% of total
+
+
+def _add_member(
+    rows: dict[str, list[dict[str, Any]]],
+    like: str,
+    member_id: str,
+    name: str,
+    values: list[tuple[str, int, float]],
+) -> None:
+    """A copy of member `like` with (metric, FY, value) rows copied from its
+    revenue row of that FY."""
+
+    template = next(m for m in rows["members"] if m["member_id"] == like)
+    rows["members"].append(
+        template | {"member_id": member_id, "display_name": name, "local_names": []}
+    )
+    for metric, year, amount in values:
+        other = next(
+            r
+            for r in rows["metric_values"]
+            if r["member_id"] == like and r["fiscal_year"] == year
+        )
+        rows["metric_values"].append(
+            other
+            | {
+                "member_id": member_id,
+                "metric": metric,
+                "value": amount,
+                "value_first_reported": amount,
+                "source_fact_id": f"fact:{member_id}:{metric}:{year}",
+            }
+        )
+
+
+def test_member_set_membership_by_any_metric_r2() -> None:
+    # As retrieval's `_qualifies`: an FY t row of any metric qualifies (shown
+    # by that row without revenue); a distractor has no FY t row of any metric.
+    rows = world_rows()
+    cloud = f"{W1}:Segment:cloud"
+    _add_member(
+        rows,
+        cloud,
+        f"{W1}:Segment:devices",
+        "Devices",
+        [("operating_income", 2025, 5.0), ("revenue", 2023, 9.0)],
+    )
+    _add_member(
+        rows, cloud, f"{W1}:Segment:legacy", "Legacy", [("operating_income", 2023, 1.0)]
+    )
+    tables = graph_tables(**rows)
+    result = answer_for(
+        tables,
+        world_directory(tables),
+        "segments_of",
+        {"cik": W1, "fiscal_year": "2025"},
+    )
+    assert result is not None
+    assert labels(result) == ["Cloud", "Devices", "Personal Computing", "Productivity"]
+    devices = result.items[1]
+    assert [result.rows[i].key.get("metric") for i in devices.rows][1:] == [
+        "operating_income"
+    ]
+    assert [d.label for d in result.distractors] == ["Legacy"]
+
+
+def test_filter_then_rank_value_prefers_shared_geo_member() -> None:
+    # Two exact "Japan" members: geo:country:JP wins over a larger company-
+    # scoped one, as retrieval's `_best_value` (member_preference).
+    rows = world_rows()
+    jp = "geo:country:JP"
+    own = f"{W2}:Geography:japan"
+    template = next(m for m in rows["members"] if m["member_id"] == jp)
+    rows["members"].append(
+        template | {"member_id": own, "cik": W2, "vocabulary": "extension"}
+    )
+    for row in [r for r in rows["metric_values"] if r["member_id"] == jp]:
+        if row["cik"] == W2:
+            rows["metric_values"].append(
+                row | {"member_id": own, "value": row["value"] * 3}
+            )
+    tables = graph_tables(**rows)
+    judged = country_states(tables, W2, 2024)["JP"]
+    assert judged[0] == "yes" and len(judged[1]) == 2
+    chosen = _revenue_of(tables, judged, 2024)
+    assert chosen is not None and chosen.member_id == jp
 
 
 def test_geographies_of() -> None:

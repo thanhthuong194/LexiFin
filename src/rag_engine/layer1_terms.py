@@ -140,6 +140,13 @@ def covers(
     return first - slack <= end <= last + slack
 
 
+def member_preference(member_id: str) -> tuple[bool, str]:
+    """Sort key among a company's members matching one name (e.g. a country):
+    the shared `geo:` member first, then member ID; never by value."""
+
+    return not member_id.startswith("geo:"), member_id
+
+
 def item_code(text: str) -> str | None:
     """8-K item code in a stored or asked item: `Item 5.2`, `5.02(c)` -> `5.02`."""
 

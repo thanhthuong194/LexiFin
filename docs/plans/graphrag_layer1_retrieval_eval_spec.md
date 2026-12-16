@@ -685,7 +685,7 @@ Every company-facts passage uses `corpus="xbrl_graph"`, `form="XBRL"`, `document
    - `sector`: `sectors[cik]` in names. `industry`: `sic` starts with a prefix. Evidence: "3674 SEMICONDUCTORS…".
 2. **No match.** A filter whose names all resolve to no member, or whose `like_company` is unresolved or has no members, means **no cohort passage**, plus a note. An empty list would wrongly read as "none".
 3. **Intersect** the sets. An empty intersection gives a passage with a header and the single line `0 companies match`; that answer is "none".
-4. **Value column**, when a member filter with names exists: the metric is `metrics[0]` or `revenue`, taken from the best matched member of the first such filter. "Best" = exact before partial, then the label order of the kind (Geography before Segment), then larger value, then member_id. No sums, ever: products and regions overlap.
+4. **Value column**, when a member filter with names exists: the metric is `metrics[0]` or `revenue`, taken from the best matched member of the first such filter. "Best" = exact before partial, then with a value, then `member_preference` (shared `geo:` member first, then member_id; the eval's `filter_then_rank` uses the same helper). Never the larger value. No sums, ever: products and regions overlap.
 5. **Order**:
    - ranked: §4.4;
    - otherwise companies with a value first (value desc), then the rest by display name casefold, then CIK.
@@ -1194,9 +1194,9 @@ function.
 |---|---|---|---|
 | `auditor_of` | 5 | value | The FY t period end lies inside exactly one AUDITED_BY edge. Item: auditor (`display_name` with the most common spelling, `names` = local_names + `AUDITOR_SHORT`). Distractors: the company's other auditors. |
 | `exchanges_of` | 3 | value/set | LISTED_ON edges with `last_period_end ≥ latest 10-Q period − 120 d`. Only companies with ≥ 2 exchanges or a code other than NYSE/NASDAQ (single-listed NASDAQ is trivial). |
-| `segments_of` | 5 | set | Segment entity members with FY t revenue rows from `fy_source_filing`. Sum of all segment rows (aggregates included) within 1% of the company total from the same filing, else reject. Aggregate segments go to `excluded`. Other-vintage segments of the company are distractors. |
-| `geographies_of` | 4 | set | Geography entity members (countries and named regions) with FY t revenue from the FY source filing. Aggregates and overlapping buckets (Non-US, Other Countries) go to `excluded`. |
-| `products_of` | 4 | set | Product entity members with FY t revenue from the FY source filing. Never summed or checked against the total (overlapping breakdowns). Class members go to `excluded`. Rejected when 2+ names fail `usable_member`. |
+| `segments_of` | 5 | set | Segment entity members with an FY t row of any metric (R2; shown by revenue when present) from `fy_source_filing`. Sum of all segment revenue rows (aggregates included) within 1% of the company total from the same filing, else reject. Aggregate segments go to `excluded`. Distractors: segments with FY rows in other years and none in FY t. |
+| `geographies_of` | 4 | set | Geography entity members (countries and named regions) with an FY t row of any metric (R2) from the FY source filing. Aggregates and overlapping buckets (Non-US, Other Countries) go to `excluded`. |
+| `products_of` | 4 | set | Product entity members with an FY t row of any metric (R2) from the FY source filing. Never summed or checked against the total (overlapping breakdowns). Class members go to `excluded`. Rejected when 2+ names fail `usable_member`. |
 | `member_value` | 5 | value | The revenue of one usable segment, geography or product member, FY t or Q1–Q3 of FY t, not restated. Item: amount (`unit`, `period`). |
 | `filed_items` | 4 | set | The company's distinct 8-K items (not 9.01) filed in one calendar quarter, 2–8 items, at least one not 2.02/7.01/8.01. |
 

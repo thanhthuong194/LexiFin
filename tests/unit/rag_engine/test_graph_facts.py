@@ -916,6 +916,29 @@ def test_rank_member_value_best_member() -> None:
     ]
 
 
+def test_rank_member_value_tie_break_prefers_shared_geo() -> None:
+    # A second exact "China" member (company-scoped, larger value) loses to
+    # geo:country:CN, as in the eval's filter_then_rank (never larger value).
+    rows = world()
+    own = f"{APPLE}:Geography:china"
+    rows["members"].append(member(own, "Geography", "China", "ChinaMember"))
+    rows["company_members"].append(
+        edge(APPLE, own, "OPERATES_IN", d(2024, 9, 28), d(2025, 9, 27))
+    )
+    rows["metric_values"].append(value(APPLE, own, 2025, d(2025, 9, 27), 90e9))
+    req = Layer1Request(
+        cohort=(CohortFilter("geographies", ("China",)),),
+        metrics=("revenue",),
+        fiscal_years=(2025,),
+        rank_order="highest",
+        rank_basis="member_value",
+    )
+    passages, _ = Layer1Graph.from_rows(rows, aliases=load_aliases()).passages(
+        req, MetricTable.from_rows(rows["metric_values"])
+    )
+    assert body(passages[0])[0][7] == "64,000,000,000"
+
+
 def test_passage_fields_and_shares() -> None:
     names = tuple((cik, cik) for cik in (APPLE, NV, BANK, CHIP))
     req = Layer1Request(

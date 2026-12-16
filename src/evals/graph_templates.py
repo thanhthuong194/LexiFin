@@ -58,6 +58,7 @@ from src.rag_engine.layer1_terms import (
     fiscal_text,
     fy_period_end,
     item_code,
+    member_preference,
 )
 from src.rag_engine.universe import display_name
 
@@ -841,29 +842,29 @@ def _label_years(tables: GraphTables, cik: str, label: str) -> Iterator[dict[str
         for member_id, rows in tables.member_rows.get(cik, {}).items()
         if (m := tables.members.get(member_id)) is not None and m.label == label
         for row in rows
-        if row.metric == "revenue" and row.fiscal_period == "FY"
+        if row.fiscal_period == "FY"
     }
     for year in sorted(years):
         yield {"cik": cik, "fiscal_year": str(year)}
 
 
-def _label_revenue(
+def _label_rows(
     tables: GraphTables, cik: str, label: str, fy: int
-) -> tuple[dict[str, ValueRow], set[str]]:
-    """FY `fy` revenue rows of the company's `label` members, and the members
-    with FY revenue rows in other years."""
+) -> tuple[dict[str, list[ValueRow]], set[str]]:
+    """FY `fy` rows (any metric, R2 as retrieval's `_qualifies`) of the
+    company's `label` members, and the members with FY rows in other years."""
 
-    present: dict[str, ValueRow] = {}
+    present: dict[str, list[ValueRow]] = {}
     other_years: set[str] = set()
     for member_id, rows in tables.member_rows.get(cik, {}).items():
         member = tables.members.get(member_id)
         if member is None or member.label != label:
             continue
         for row in rows:
-            if row.metric != "revenue" or row.fiscal_period != "FY":
+            if row.fiscal_period != "FY":
                 continue
             if row.fiscal_year == fy:
-                present[member_id] = row
+                present.setdefault(member_id, []).append(row)
             else:
                 other_years.add(member_id)
     return present, other_years
@@ -876,8 +877,8 @@ def _segments_add_up(
     source: str,
     present: Mapping[str, ValueRow],
 ) -> bool:
-    """Segment rows of the source filing (aggregates included) sum to the
-    company total of that filing within SEGMENT_SUM_TOLERANCE."""
+    """Segment revenue rows of the source filing (aggregates included) sum to
+    the company total of that filing within SEGMENT_SUM_TOLERANCE."""
 
     total = tables.metrics.get((cik, None, "revenue", fy, "FY"))
     if total is None or total.source_filing_id != source or total.value == 0:
@@ -896,14 +897,19 @@ def _member_set(
     directory: Directory,
     params: Mapping[str, str],
 ) -> GraphAnswer | None:
-    """Usable `label` members with FY t revenue from the FY source filing (R25)."""
+    """Usable `label` members with an FY t row of any metric (R2), shown by
+    their revenue row when they have one, from the FY source filing (R25).
+    Distractors have FY rows in other years and none in FY t; the segment sum
+    check uses revenue rows only."""
 
     cik, fy = params["cik"], int(params["fiscal_year"])
     source = fy_source_filing(tables, cik, fy)
     if cik not in directory.refs or source is None:
         return None
     company = tables.companies[cik]
-    present, other_years = _label_revenue(tables, cik, label, fy)
+    year_rows, other_years = _label_rows(tables, cik, label, fy)
+    present = {m: _preferred(rows) for m, rows in year_rows.items()}
+    revenue = {m: r for m, r in present.items() if r.metric == "revenue"}
     usable = sorted(
         (m for m in present if usable_member(tables.members[m], company)),
         key=lambda m: (clean_name(tables.members[m].display_name).casefold(), m),
@@ -915,7 +921,7 @@ def _member_set(
     ]
     if label == "Product" and len(unreadable) >= 2:
         return None
-    if label == "Segment" and not _segments_add_up(tables, cik, fy, source, present):
+    if label == "Segment" and not _segments_add_up(tables, cik, fy, source, revenue):
         return None
     if not MEMBER_SET_MIN <= len(usable) <= MEMBER_SET_MAX:
         return None
@@ -1487,7 +1493,8 @@ def auditor_and_country(
 
 
 def _revenue_of(tables: GraphTables, judged: Judged, fy: int) -> ValueRow | None:
-    """The yes member's FY revenue row: `geo:country:` first, then member ID."""
+    """The yes member's FY revenue row, by `member_preference` (as retrieval's
+    `_best_value`)."""
 
     found = []
     for row in judged[1]:
@@ -1495,9 +1502,7 @@ def _revenue_of(tables: GraphTables, judged: Judged, fy: int) -> ValueRow | None
         value = tables.metrics.get((row.key["cik"], member_id, "revenue", fy, "FY"))
         if value is not None:
             found.append(value)
-    found.sort(
-        key=lambda r: (not (r.member_id or "").startswith("geo:"), r.member_id or "")
-    )
+    found.sort(key=lambda r: member_preference(r.member_id or ""))
     return found[0] if found else None
 
 

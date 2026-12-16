@@ -12,7 +12,6 @@ line format and header cells: docs/plans/graphrag_layer1_retrieval_eval_spec.md
 
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 from collections import defaultdict
@@ -40,6 +39,7 @@ from src.rag_engine.layer1_terms import (
     fy_period_end,
     item_code,
     load_aliases,
+    member_preference,
 )
 from src.rag_engine.retrieval.companies import normalize_name
 from src.rag_engine.retrieval.expand import Passage
@@ -1283,25 +1283,20 @@ class Layer1Graph:
     def _best_value(
         self, ctx: _Context, cik: str, condition: _Condition, metric: str
     ) -> tuple[_Value, str] | None:
-        """Value of the best matched member (exact, label order, larger
-        value, member_id) and its name; never a sum."""
+        """Value of the best matched member (exact, with a value, then
+        `member_preference`, as the eval's `filter_then_rank`) and its name;
+        never a sum, never the larger value."""
 
-        labels = KINDS[condition.kind].labels
-        best: tuple[tuple[bool, int, bool, float, str], _Value | None, str] | None = (
-            None
-        )
+        best: tuple[tuple[bool, bool, bool, str], _Value | None, str] | None = None
         for match in (condition.members or {}).get(cik, ()):
             member = self._members[match.member_id]
             value = self._pick(
                 ctx, self._member_values(ctx, match.member_id, cik), metric
             )
-            amount = -value.row.value if value else math.inf
             key = (
                 not match.exact,
-                labels.index(member.label),
                 value is None,
-                amount,
-                member.member_id,
+                *member_preference(member.member_id),
             )
             if best is None or key < best[0]:
                 best = (key, value, member.display_name)

@@ -1,7 +1,8 @@
 """Sample graph eval tasks (`--plan v2graph`) from Gold layer 1.
 
 Every template enumerates candidates in a deterministic order and keeps those
-`answer_for` accepts; picks per template quota take the least-used value of
+`answer_for` accepts, holding only what picking needs (the answer is
+recomputed for picked candidates: `answer_for` is deterministic); picks per template quota take the least-used value of
 each coverage dimension within the question type, ties broken by
 `rank(seed, json.dumps(params, sort_keys=True))`. A company names at most
 MAX_ANCHOR_USES tasks, a cohort scopes at most MAX_COHORT_USES. Shortfalls
@@ -59,9 +60,10 @@ _FISCAL_TEMPLATES = frozenset(
 
 @dataclass(frozen=True)
 class GraphCandidate:
+    """An accepted candidate without its answer (memory: one per candidate)."""
+
     template: Template
     params: dict[str, str]  # as the template enumerated them (the pick key)
-    answer: GraphAnswer
     named: tuple[str, ...]  # CIKs the question names
     dims: tuple[str, ...]
     relative: bool  # relative-time eligible against `as_of`
@@ -69,6 +71,27 @@ class GraphCandidate:
     @property
     def key(self) -> str:
         return json.dumps(self.params, sort_keys=True)
+
+
+@dataclass(frozen=True)
+class PickedGraph:
+    """A picked candidate with its recomputed answer."""
+
+    candidate: GraphCandidate
+    answer: GraphAnswer
+
+    @property
+    def template(self) -> Template:
+        return self.candidate.template
+
+
+def with_answer(
+    candidate: GraphCandidate, tables: GraphTables, directory: Directory
+) -> PickedGraph:
+    answer = answer_for(tables, directory, candidate.template.name, candidate.params)
+    if answer is None:  # answer_for is deterministic: accepted once, accepted again
+        raise ValueError(f"graph candidate no longer answers: {candidate.key}")
+    return PickedGraph(candidate, answer)
 
 
 def named_ciks(answer: GraphAnswer) -> tuple[str, ...]:
@@ -147,9 +170,9 @@ def _companies_of(answer: GraphAnswer) -> set[str]:
 
 
 def graph_tags(
-    candidate: GraphCandidate, tables: GraphTables, directory: Directory
+    picked: PickedGraph, tables: GraphTables, directory: Directory
 ) -> tuple[str, ...]:
-    answer = candidate.answer
+    candidate, answer = picked.candidate, picked.answer
     params = answer.params
     tags = ["graph", "layer1"]
     if answer.shape == "set":
@@ -229,7 +252,6 @@ def graph_candidates(
                 GraphCandidate(
                     template,
                     params,
-                    answer,
                     named,
                     _dims(template, answer, named, directory),
                     relative_eligible(tables, answer, as_of),
@@ -351,9 +373,9 @@ def pick_graph(
 # --- assembly ------------------------------------------------------------------------------
 
 
-def graph_cell(candidate: GraphCandidate, directory: Directory) -> dict[str, str]:
-    answer, params = candidate.answer, candidate.answer.params
-    named = candidate.named
+def graph_cell(picked: PickedGraph, directory: Directory) -> dict[str, str]:
+    answer, params = picked.answer, picked.answer.params
+    named = picked.candidate.named
     cohort = params.get("cohort", "")
     sectors = dict.fromkeys(directory.refs[c].sector or "unknown" for c in named)
     if cohort.startswith("sector:"):
@@ -371,7 +393,7 @@ def graph_cell(candidate: GraphCandidate, directory: Directory) -> dict[str, str
         "fiscal_year": params.get("fiscal_year", ""),
         "fiscal_period": params.get("quarter") or period,
         "metric": params.get("metric", ""),
-        "edge": candidate.template.edge or "",
+        "edge": picked.template.edge or "",
         "item_code": params.get("item", ""),
         "answer_size": str(len(answer.answers)),
     }
@@ -399,6 +421,7 @@ def assemble_graph(
     seen: Counter[str] = Counter()
     tasks: list[EvalTask] = []
     for number, candidate in enumerate(_interleave(picked), start=1):
+        full = with_answer(candidate, tables, directory)
         qtype = candidate.template.qtype
         j = seen[qtype] + types.index(qtype)
         seen[qtype] += 1
@@ -412,10 +435,10 @@ def assemble_graph(
                 persona=PERSONAS[j % len(PERSONAS)],
                 mention_style=styles[(j + j // len(PERSONAS)) % len(styles)],
                 companies=companies,
-                hint=candidate.template.hint(candidate.answer, directory),
-                cell=graph_cell(candidate, directory),
-                tags=graph_tags(candidate, tables, directory),
-                graph=candidate.answer,
+                hint=candidate.template.hint(full.answer, directory),
+                cell=graph_cell(full, directory),
+                tags=graph_tags(full, tables, directory),
+                graph=full.answer,
             )
         )
     return tasks

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -18,12 +19,14 @@ from src.evals.sampling import (
 )
 from src.evals.sampling_graph import (
     GraphCandidate,
+    PickedGraph,
     graph_candidates,
     graph_tags,
     pick_graph,
     relative_eligible,
     sample_from_tables,
     template_quotas,
+    with_answer,
 )
 from src.evals.testset import EvalTask, jsonl_line
 from tests.unit.evals.graph_world import (
@@ -55,6 +58,10 @@ def candidate(template: str, **params: str) -> GraphCandidate:
     return next(c for c in CANDIDATES[template] if c.params == params)
 
 
+def full(template: str, **params: str) -> PickedGraph:
+    return with_answer(candidate(template, **params), TABLES, DIRECTORY)
+
+
 def test_v2graph_quotas_sum_to_120_and_type_counts() -> None:
     assert PLANS["v2graph"] == GRAPH_TYPE_QUOTAS
     assert sum(GRAPH_TYPE_QUOTAS.values()) == 120
@@ -70,6 +77,18 @@ def test_deterministic_for_seed_and_differs_across_seeds() -> None:
     first = [jsonl_line(t) for t in sample()]
     assert first == [jsonl_line(t) for t in sample()]
     assert first != [jsonl_line(t) for t in sample(4)]
+
+
+# sha256 of the seed-3 tasks (one jsonl line each) as sampled when candidates
+# still held their full answers: picking on the light fields and recomputing
+# answers for the picked ones must give the same tasks.
+SEED_3_DIGEST = "d17ce50bd6922bc414e4b3bb50c15d0e6dfcca0a41989c110c62465614d6905d"
+
+
+def test_candidates_hold_no_answer_and_tasks_unchanged() -> None:
+    assert "answer" not in GraphCandidate.__dataclass_fields__
+    lines = "".join(jsonl_line(t) + "\n" for t in sample())
+    assert hashlib.sha256(lines.encode()).hexdigest() == SEED_3_DIGEST
 
 
 def test_picker_spreads_sectors_deciles_caps_anchor_and_cohort() -> None:
@@ -118,7 +137,7 @@ def test_shortfall_refills_same_type_and_logs(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_tags() -> None:
-    peers = candidate(
+    peers = full(
         "companies_in_country",
         cohort="sector:Utilities",
         fiscal_year="2024",
@@ -128,13 +147,13 @@ def test_tags() -> None:
     assert tags[:2] == ("graph", "layer1")
     assert {"set_answer", "cohort"} <= set(tags)
     assert "fiscal_calendar" not in tags
-    hop = candidate("auditor_and_country", cohort="sector:Information Technology",
+    hop = full("auditor_and_country", cohort="sector:Information Technology",
                     fiscal_year="2024", auditor="auditor:pcaob:42", country="JP")  # fmt: skip
     assert {"two_hop", "fiscal_calendar"} <= set(graph_tags(hop, TABLES, DIRECTORY))
-    trend = candidate("metric_trend", cik=U1, metric="revenue", fiscal_year="2025")
+    trend = full("metric_trend", cik=U1, metric="revenue", fiscal_year="2025")
     trend_tags = graph_tags(trend, TABLES, DIRECTORY)
     assert {"series", "relative_time"} <= set(trend_tags)
-    quarter = candidate(
+    quarter = full(
         "companies_filed_item",
         cohort="sector:Utilities",
         quarter="2026-Q3",
@@ -143,7 +162,7 @@ def test_tags() -> None:
     assert {"calendar_period", "relative_time"} <= set(
         graph_tags(quarter, TABLES, DIRECTORY)
     )
-    seen = candidate("member_first_seen", cik=S1, member_id=f"{S1}:Product:automotive")
+    seen = full("member_first_seen", cik=S1, member_id=f"{S1}:Product:automotive")
     assert {"first_seen", "fiscal_calendar"} <= set(graph_tags(seen, TABLES, DIRECTORY))
     padded = Directory(
         DIRECTORY.refs,
@@ -155,12 +174,12 @@ def test_tags() -> None:
 
 
 def test_relative_time_aim() -> None:
-    trend = candidate("metric_trend", cik=U1, metric="revenue", fiscal_year="2025")
+    trend = full("metric_trend", cik=U1, metric="revenue", fiscal_year="2025")
     assert relative_eligible(TABLES, trend.answer, AS_OF)
     assert not relative_eligible(TABLES, trend.answer, None)
-    old = candidate("metric_trend", cik=U1, metric="revenue", fiscal_year="2024")
+    old = full("metric_trend", cik=U1, metric="revenue", fiscal_year="2024")
     assert not relative_eligible(TABLES, old.answer, AS_OF)
-    s1 = candidate("metric_trend", cik=S1, metric="revenue", fiscal_year="2026")
+    s1 = full("metric_trend", cik=S1, metric="revenue", fiscal_year="2026")
     assert relative_eligible(TABLES, s1.answer, AS_OF)  # FY ends January
     aimed = sum("relative_time" in t.tags for t in sample(relative=40))
     plain = sum("relative_time" in t.tags for t in sample(relative=0))
