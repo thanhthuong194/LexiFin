@@ -65,7 +65,6 @@ from src.evals.sampling_data import (
     keep_text,
     readable_unit,
     record,
-    sic_sector,
 )
 from src.evals.testset import (
     Computed,
@@ -685,13 +684,7 @@ def test_former_names_drop_state_suffix_variants() -> None:
     assert former_names("", "Apple Inc.") == ()
 
 
-def test_sic_sector_and_fiscal_calendar() -> None:
-    assert sic_sector("1311") == "Energy"
-    assert sic_sector("2834") == "Health Care"
-    assert sic_sector("3571") == "Information Technology"
-    assert sic_sector("6798") == "Real Estate"
-    assert sic_sector("6021") == "Financials"
-    assert sic_sector(None) is None
+def test_fiscal_calendar() -> None:
     assert not calendar_fiscal(CompanyHeader(fiscal_year_end="0926"), [])
     assert calendar_fiscal(CompanyHeader(fiscal_year_end="0102"), [])
     nvidia = FilingInfo(ALPHA, "10-K", 2025, "FY", date(2025, 1, 26), date(2025, 3, 1))

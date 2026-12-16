@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 import pyarrow.compute as pc
 
 from src.data_pipeline.storage.iceberg import open_gold_catalog_read_only, scan_batches
+from src.rag_engine.layer1_terms import fiscal_text
 from src.rag_engine.retrieval.expand import Passage
 from src.rag_engine.retrieval.search import PeriodAsk, calendar_period
 
@@ -62,11 +63,14 @@ METRICS: Mapping[str, str] = {
     "deposits": "Deposits (banks)",
     "shares_outstanding": "Common shares outstanding",
 }
+METRICS_CORPUS = "xbrl_metrics"
 MAX_ROWS = 60
 LATEST = 3
 TABLE = "graph_rag.metric_values"
 HEADER = "metric | fiscal period | period | value | unit | concept"
 QUARTERS = ("Q1", "Q2", "Q3", "Q4")
+# Order of labels ending in one fiscal year (FY ends with Q4).
+_PERIOD_ORDER = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4, "FY": 4}
 
 
 @dataclass(frozen=True)
@@ -78,7 +82,7 @@ class MetricRequest:
     calendar: bool  # years/quarters are calendar ones (match by period end)
 
 
-class _Row(NamedTuple):
+class MetricRow(NamedTuple):
     fiscal_year: int
     fiscal_period: str
     period_start: date | None
@@ -90,22 +94,23 @@ class _Row(NamedTuple):
     source_filing_id: str
 
 
-def _number(value: float) -> str:
+def number(value: float) -> str:
     return f"{int(value):,}" if value.is_integer() else f"{value:,}"
 
 
-def _line(metric: str, row: _Row) -> str:
-    label = f"FY{row.fiscal_year}" + (
-        f" {row.fiscal_period}" if row.fiscal_period != "FY" else ""
-    )
+def metric_line(metric: str, row: MetricRow, *, first_reported: bool = True) -> str:
+    """`metric | fiscal period | period | value | unit | concept` of one row;
+    the value carries the first-reported one when it differs (`first_reported`)."""
+
+    label = fiscal_text(row.fiscal_year, row.fiscal_period)
     period = (
         f"{row.period_start} to {row.period_end}"
         if row.period_start
         else f"at {row.period_end}"
     )
-    value = _number(row.value)
-    if row.value_first_reported != row.value:
-        value += f" (first reported {_number(row.value_first_reported)})"
+    value = number(row.value)
+    if first_reported and row.value_first_reported != row.value:
+        value += f" (first reported {number(row.value_first_reported)})"
     return f"{metric} | {label} | {period} | {value} | {row.unit} | {row.concept}"
 
 
@@ -113,18 +118,31 @@ def _missing(metric: str, label: str) -> str:
     return f"{metric} | {label} | – | not in the XBRL metric table | |"
 
 
-def _wanted(request: MetricRequest, years: Iterable[int]) -> list[str]:
-    """Period labels of `years`; each label's rows are picked by `_matches`."""
+def wanted_labels(
+    years: Iterable[int], periods: Iterable[str], *, calendar: bool
+) -> list[str]:
+    """Period labels (`FY2024`, `FY2024 Q1`, `CY2024`…) of `years` x `periods`
+    (none = `FY`); each label's rows are picked by `matches`."""
 
-    prefix = "CY" if request.calendar else "FY"
+    prefix = "CY" if calendar else "FY"
+    asked = tuple(periods) or ("FY",)
     return [
         f"{prefix}{year}" + ("" if period == "FY" else f" {period}")
         for year in years
-        for period in request.fiscal_periods or ("FY",)
+        for period in asked
     ]
 
 
-def _matches(row: _Row, label: str) -> bool:
+def label_order(label: str) -> tuple[int, int]:
+    """Sort key of a `wanted_labels` label: later periods sort higher."""
+
+    year, _, period = label[2:].partition(" ")
+    return int(year), _PERIOD_ORDER[period or "FY"]
+
+
+def matches(row: MetricRow, label: str) -> bool:
+    """Whether `row` is the value of period `label` (see the module docstring)."""
+
     year, _, period = label[2:].partition(" ")
     if label.startswith("FY"):
         if row.fiscal_year != int(year):
@@ -142,16 +160,16 @@ def _matches(row: _Row, label: str) -> bool:
 class MetricTable:
     """Company-total metric values held in memory, by (cik, metric)."""
 
-    def __init__(self, rows: dict[tuple[str, str], list[_Row]]) -> None:
+    def __init__(self, rows: dict[tuple[str, str], list[MetricRow]]) -> None:
         self._rows = rows
 
     @classmethod
     def from_rows(cls, rows: Iterable[Mapping[str, Any]]) -> MetricTable:
-        grouped: dict[tuple[str, str], list[_Row]] = defaultdict(list)
+        grouped: dict[tuple[str, str], list[MetricRow]] = defaultdict(list)
         for row in rows:
             if row.get("member_id") is None:
                 grouped[row["cik"], row["metric"]].append(
-                    _Row(*(row[name] for name in _Row._fields))
+                    MetricRow(*(row[name] for name in MetricRow._fields))
                 )
         for values in grouped.values():
             values.sort(key=lambda r: r.period_end)
@@ -159,7 +177,7 @@ class MetricTable:
 
     @classmethod
     def from_gold(cls, gold_dir: Path) -> MetricTable:
-        columns = ["cik", "member_id", "metric", *_Row._fields]
+        columns = ["cik", "member_id", "metric", *MetricRow._fields]
         with open_gold_catalog_read_only(gold_dir) as catalog:
             table = catalog.load_table(TABLE)
             batches = (
@@ -168,23 +186,48 @@ class MetricTable:
             )
             return cls.from_rows(r for b in batches for r in b.to_pylist())
 
+    def value(
+        self,
+        cik: str,
+        metric: str,
+        years: Iterable[int],
+        periods: Iterable[str],
+        *,
+        calendar: bool,
+    ) -> MetricRow | None:
+        """One row: with years, that of the latest asked label (None when it
+        has none); without, the newest row of the asked periods (none = FY)."""
+
+        rows = self._rows.get((cik, metric), [])
+        asked = tuple(periods)
+        wanted = wanted_labels(years, asked, calendar=calendar)
+        if wanted:
+            latest = max(wanted, key=label_order)
+            return next((r for r in reversed(rows) if matches(r, latest)), None)
+        return next(
+            (r for r in reversed(rows) if r.fiscal_period in (asked or ("FY",))), None
+        )
+
     def _lines(
         self, request: MetricRequest, cik: str, metric: str
-    ) -> list[tuple[str, _Row | None]]:
+    ) -> list[tuple[str, MetricRow | None]]:
         rows = self._rows.get((cik, metric), [])
         years = request.fiscal_years
-        wanted = _wanted(request, years)
+        periods, calendar = request.fiscal_periods, request.calendar
+        wanted = wanted_labels(years, periods, calendar=calendar)
         if wanted:
             # The same periods a year earlier, without missing lines: the base
             # of a change, or what refutes a false premise ("why did it fall").
-            earlier = _wanted(request, {y - 1 for y in years} - set(years))
-            found = [r for r in rows if any(_matches(r, w) for w in wanted + earlier)]
-            missing = [w for w in wanted if not any(_matches(r, w) for r in found)]
+            earlier = wanted_labels(
+                {y - 1 for y in years} - set(years), periods, calendar=calendar
+            )
+            found = [r for r in rows if any(matches(r, w) for w in wanted + earlier)]
+            missing = [w for w in wanted if not any(matches(r, w) for r in found)]
         else:
             periods = request.fiscal_periods or ("FY",)
             found = [r for r in rows if r.fiscal_period in periods][-LATEST:]
             missing = [] if found else ["latest"]
-        return [(_line(metric, r), r) for r in found] + [
+        return [(metric_line(metric, r), r) for r in found] + [
             (_missing(metric, m), None) for m in missing
         ]
 
@@ -210,7 +253,7 @@ class MetricTable:
         return passages, notes
 
 
-def _passage(cik: str, name: str, lines: list[tuple[str, _Row | None]]) -> Passage:
+def _passage(cik: str, name: str, lines: list[tuple[str, MetricRow | None]]) -> Passage:
     rows = [row for _, row in lines if row is not None]
     sec_url = ""
     if rows:
@@ -226,7 +269,7 @@ def _passage(cik: str, name: str, lines: list[tuple[str, _Row | None]]) -> Passa
         context=f"{name} | XBRL metrics",
         text=text,
         tokens=len(text) // 4,
-        corpus="xbrl_metrics",
+        corpus=METRICS_CORPUS,
         company_name=name,
         cik=cik,
         form="XBRL",

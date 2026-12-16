@@ -48,6 +48,7 @@ FY_DAYS = (350, 380)
 QUARTER_DAYS = (80, 115)
 
 # Fiscal year and quarter (0 = year end) of a date for a company calendar.
+# Python port: src/rag_engine/layer1_terms.fiscal_label (keep both equal).
 # Dates move back 15 days so 52/53-week years ending in early January count
 # in December.
 _MACROS = """

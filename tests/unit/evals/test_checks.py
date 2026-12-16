@@ -18,14 +18,16 @@ from src.evals.checks import (
     check_testset,
     copy_scores,
     load_drafts,
-    names_company,
     prune_hard_negatives,
     ranking_holds,
     render_report,
     uses_style,
+    verify_graph,
     widen_evidence,
     wording,
 )
+from src.evals.graph_templates import TEMPLATES, answer_for
+from src.evals.mentions import names_company
 from src.evals.testset import (
     CompanyRef,
     Computed,
@@ -39,6 +41,7 @@ from src.evals.testset import (
     jsonl_line,
     write_jsonl,
 )
+from tests.unit.evals.graph_world import U1, W1, world_directory, world_tables
 
 pytestmark = pytest.mark.unit
 
@@ -1087,3 +1090,184 @@ def test_assign_splits_keeps_a_fixed_task_split() -> None:
 def test_a_final_country_word_is_optional() -> None:  # x0086
     tmus = company("0001283699", "T-MOBILE US, INC.")
     assert names_company("followed by T-Mobile at $5,409 million", tmus)
+
+
+# Graph tasks (B §3.2)
+
+GRAPH_TABLES = world_tables()
+GRAPH_DIRECTORY = world_directory(GRAPH_TABLES)
+G_UTILITIES = "sector:Utilities"
+
+
+def graph_task(
+    task_id: str, template: str, companies: tuple[str, ...] = (), **params: str
+) -> EvalTask:
+    graph = answer_for(GRAPH_TABLES, GRAPH_DIRECTORY, template, params)
+    assert graph is not None
+    return EvalTask(
+        task_id=task_id,
+        question_type=TEMPLATES[template].qtype,
+        data_kind="graph",
+        persona="analyst",
+        mention_style="name",
+        companies=tuple(GRAPH_DIRECTORY.refs[c] for c in companies),
+        cell={"template": template},
+        tags=("graph", "layer1"),
+        graph=graph,
+    )
+
+
+def graph_draft(task_id: str, en: str, vi: str, reference: str) -> DraftQuestion:
+    return DraftQuestion(
+        task_id=task_id, question_en=en, question_vi=vi, reference_answer=reference
+    )
+
+
+AUDITOR_TASK = graph_task("g1", "auditor_of", (W1,), cik=W1, fiscal_year="2024")
+AUDITOR_DRAFT = graph_draft(
+    "g1",
+    "Who audited Vector Software's financial statements for fiscal 2024?",
+    "Công ty nào kiểm toán báo cáo tài chính của Vector Software năm tài chính 2024?",
+    "Deloitte & Touche LLP audited Vector Software for fiscal 2024.",
+)
+COUNTRY_TASK = graph_task(
+    "g2", "companies_in_country", cohort=G_UTILITIES, fiscal_year="2024", country="CA"
+)
+COUNTRY_EN = (
+    "Which S&P 500 utilities report revenue from Canada as a separate line"
+    " in fiscal 2024?"
+)
+COUNTRY_VI = (
+    "Những công ty tiện ích (utilities) nào trong S&P 500 báo cáo riêng doanh thu"
+    " từ Canada trong năm tài chính 2024?"
+)
+
+
+def test_graph_question_clean_and_built() -> None:
+    result = run([AUDITOR_TASK], [AUDITOR_DRAFT])
+    assert result.errors == []
+    question = result.questions[0]
+    assert question.source == "graph"
+    assert question.evidence_groups == ()
+    assert question.graph == AUDITOR_TASK.graph
+    assert question.expected.ciks == (W1,)
+    split = assign_splits(result.questions, seed=1)
+    assert split[0].split in ("dev", "test")
+
+
+def test_graph_draft_errors() -> None:
+    quoted = AUDITOR_DRAFT.model_copy(update={"evidence_quotes": (("x" * 20,),)})
+    assert "graph_quotes_unexpected" in checks(run([AUDITOR_TASK], [quoted]).errors)
+    missing = AUDITOR_DRAFT.model_copy(update={"reference_answer": "KPMG did."})
+    assert "graph_item_missing" in checks(run([AUDITOR_TASK], [missing]).errors)
+    no_year = AUDITOR_DRAFT.model_copy(
+        update={"question_en": "Who audits Vector Software's financial statements?"}
+    )
+    assert "graph_period_missing" in checks(run([AUDITOR_TASK], [no_year]).errors)
+
+
+@pytest.mark.parametrize(
+    ("reference", "error"),
+    [
+        ("Alpha Power, Beta Electric and Zeta Light.", None),
+        ("Alpha Power, Beta Electric, Zeta Light and Epsilon Grid.", None),  # excluded
+        ("Alpha Power, Beta Electric, Zeta Light, Gamma Energy.", "graph_wrong_named"),
+        ("Alpha Power and Beta Electric.", "graph_item_missing"),
+    ],
+)
+def test_graph_set_reference(reference: str, error: str | None) -> None:
+    draft_ = graph_draft("g2", COUNTRY_EN, COUNTRY_VI, reference)
+    found = checks(run([COUNTRY_TASK], [draft_]).errors)
+    assert found == ({error} if error else set())
+
+
+def test_graph_answer_company_in_aggregation_question() -> None:
+    leaked = graph_draft(
+        "g2",
+        COUNTRY_EN.replace("Which", "Do Alpha Power and other"),
+        COUNTRY_VI,
+        "Alpha Power, Beta Electric and Zeta Light.",
+    )
+    assert "graph_answer_in_question" in checks(run([COUNTRY_TASK], [leaked]).errors)
+
+
+def test_graph_ranking_order_and_k() -> None:
+    top = graph_task(
+        "g3",
+        "cohort_top",
+        cohort=G_UTILITIES,
+        fiscal_year="2024",
+        metric="revenue",
+        k="3",
+        order="desc",
+    )
+    en = "Which three S&P 500 utilities had the highest revenue in fiscal 2024?"
+    vi = "Ba công ty tiện ích (utilities) nào có doanh thu cao nhất năm tài chính 2024?"
+    good = "Zeta Light ($286.2B), Epsilon Grid ($255.6B), Delta Utilities ($224.9B)."
+    assert run([top], [graph_draft("g3", en, vi, good)]).errors == []
+    bad = "Epsilon Grid ($255.6B), Zeta Light ($286.2B), Delta Utilities ($224.9B)."
+    assert "ranking_order" in checks(
+        run([top], [graph_draft("g3", en, vi, bad)]).errors
+    )
+    no_k = graph_draft("g3", en.replace("three ", ""), vi.replace("Ba ", ""), good)
+    assert "graph_k_missing" in checks(run([top], [no_k]).warnings)
+
+
+def test_graph_series_values_and_direction() -> None:
+    trend = graph_task(
+        "g4", "metric_trend", (U1,), cik=U1, metric="revenue", fiscal_year="2025"
+    )
+    en = "How did Alpha Power's revenue change from fiscal 2023 to fiscal 2025?"
+    vi = "Doanh thu của Alpha Power thay đổi thế nào từ năm tài chính 2023 đến 2025?"
+    good = (
+        "Alpha Power's revenue rose from $121.0 billion in FY2023 to $133.1 billion"
+        " in FY2024 and $146.4 billion in FY2025, up 21.0%."
+    )
+    assert run([trend], [graph_draft("g4", en, vi, good)]).errors == []
+    flat = good.replace("rose", "went").replace(", up 21.0%", "")
+    errors = checks(run([trend], [graph_draft("g4", en, vi, flat)]).errors)
+    assert errors == {"series_direction"}
+    wrong = good.replace("$133.1 billion", "$140.0 billion")
+    errors = checks(run([trend], [graph_draft("g4", en, vi, wrong)]).errors)
+    assert "series_values" in errors
+    result = run([trend], [graph_draft("g4", en, vi, good + " Margin was 37.5%.")])
+    assert "answer_number_unknown" in checks(result.warnings)
+
+
+def test_verify_graph_stale() -> None:
+    tasks = [AUDITOR_TASK, COUNTRY_TASK, task()]
+    assert verify_graph(tasks, GRAPH_TABLES, GRAPH_DIRECTORY) == []
+    graph = AUDITOR_TASK.graph
+    assert graph is not None
+    renamed = graph.items[0].model_copy(update={"label": "KPMG LLP"})
+    changed = AUDITOR_TASK.model_copy(
+        update={"graph": graph.model_copy(update={"items": (renamed,)})}
+    )
+    gone = AUDITOR_TASK.model_copy(
+        update={"graph": graph.model_copy(update={"params": {"cik": W1}})}
+    )
+    issues = verify_graph([changed, gone], GRAPH_TABLES, GRAPH_DIRECTORY)
+    assert [(i.check, i.message) for i in issues] == [
+        ("graph_answer_stale", "answer changed"),
+        ("graph_answer_stale", "no answer now"),
+    ]
+
+
+def test_graph_questions_skip_widen_and_prune() -> None:
+    result = run([AUDITOR_TASK], [AUDITOR_DRAFT])
+    before = list(result.questions)
+    asked: list[set[str]] = []
+
+    def load_company(ciks: set[str]) -> list[CompanyChunk]:
+        asked.append(ciks)
+        return []
+
+    def read(wanted: set[str], dates: set[date]) -> dict[str, Block]:
+        assert not wanted, "no blocks for graph questions"
+        return {}
+
+    widen_evidence(result, [AUDITOR_TASK], load_company, read)
+    prune_hard_negatives(result, {})
+    assert result.questions == before
+    assert asked == [set()]
+    assert result.widened == {} and result.pruned == {}

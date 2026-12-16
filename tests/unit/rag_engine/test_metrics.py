@@ -14,8 +14,13 @@ from src.data_pipeline.storage.iceberg import open_gold_catalog
 from src.rag_engine.retrieval.metrics import (
     MAX_ROWS,
     METRICS,
+    METRICS_CORPUS,
     MetricRequest,
+    MetricRow,
     MetricTable,
+    label_order,
+    matches,
+    wanted_labels,
 )
 
 pytestmark = pytest.mark.unit
@@ -263,3 +268,40 @@ def test_asked_periods_bring_the_year_before_without_missing_lines() -> None:
     assert [line.split(" | ")[1] for line in lines] == ["FY2025 Q1", "FY2026 Q1"]
     lines = body(table, request(ACME, years=(2025, 2024), periods=("Q1",)))
     assert [line.split(" | ")[1] for line in lines] == ["FY2025 Q1", "FY2024 Q1"]
+
+
+def test_wanted_labels_and_matches() -> None:
+    assert wanted_labels((2024,), (), calendar=False) == ["FY2024"]
+    assert wanted_labels((2024, 2025), ("Q1", "FY"), calendar=True) == [
+        "CY2024 Q1",
+        "CY2024",
+        "CY2025 Q1",
+        "CY2025",
+    ]
+    assert max(["FY2025 Q3", "FY2025", "FY2024"], key=label_order) == "FY2025"
+    nv = MetricRow(
+        2025, "FY", date(2024, 1, 29), date(2025, 1, 26), 1.0, "USD", "c", 1.0, "f"
+    )
+    assert matches(nv, "FY2025") and matches(nv, "CY2024") and not matches(nv, "CY2025")
+    assert METRICS_CORPUS == "xbrl_metrics"
+
+
+def test_value_picks_latest_asked_label_and_newest_fy() -> None:
+    table = MetricTable.from_rows(
+        [
+            *acme_years(),
+            row(NV[0], 2025, "FY", date(2024, 1, 29), date(2025, 1, 26), value=7.0),
+        ]
+    )
+    got = table.value(ACME[0], "revenue", (2022, 2023), (), calendar=False)
+    assert got is not None and (got.fiscal_year, got.value) == (2023, 202_300)
+    got = table.value(ACME[0], "revenue", (2024,), ("FY", "Q1"), calendar=False)
+    assert got is not None and got.fiscal_period == "FY"  # FY ends after Q1
+    got = table.value(ACME[0], "revenue", (), (), calendar=False)
+    assert got is not None and got.fiscal_year == 2024
+    got = table.value(ACME[0], "revenue", (), ("Q1",), calendar=False)
+    assert got is not None and got.fiscal_period == "Q1"
+    assert table.value(ACME[0], "revenue", (2030,), (), calendar=False) is None
+    assert table.value(ACME[0], "net_income", (), (), calendar=False) is None
+    got = table.value(NV[0], "revenue", (2024,), (), calendar=True)
+    assert got is not None and got.fiscal_year == 2025  # calendar 2024 = FY2025

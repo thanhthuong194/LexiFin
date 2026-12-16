@@ -24,8 +24,19 @@ from pydantic import BaseModel, Field, create_model
 
 from src.llm import ChatModel, ChatOptions, LLMError, Message, generate_structured
 from src.rag_engine.generation.answer import language_name
+from src.rag_engine.layer1_terms import EVENT_ITEMS, item_code
 from src.rag_engine.retrieval.companies import VIETNAMESE
 from src.rag_engine.retrieval.corpora import CorpusProfile
+from src.rag_engine.retrieval.graph_facts import (
+    KINDS,
+    MAX_FILTERS,
+    MAX_NAMES,
+    MAX_ROWS,
+    SECTORS,
+    CohortFilter,
+    FactAsk,
+    sector_name,
+)
 from src.rag_engine.retrieval.metrics import METRICS
 from src.rag_engine.retrieval.relations import RELATIONS, GraphVocabulary, sic_codes
 
@@ -72,15 +83,39 @@ class QueryAnalysis(BaseModel):
     )
 
 
+class FactAskModel(BaseModel):
+    kind: str = Field(description="Kind of fact (see list)")
+    names: list[str] = Field(
+        description="Names narrowing it, or 8-K item codes; empty = all"
+    )
+
+
+class CohortFilterModel(BaseModel):
+    kind: str = Field(description="Kind of condition (see list)")
+    names: list[str] = Field(
+        description="Names, 8-K item codes, sectors or SIC codes the companies "
+        "must have"
+    )
+    like_company: str | None = Field(
+        description="Official name of a company whose own values of this kind "
+        "the companies must share; null otherwise"
+    )
+
+
 @cache
 def analysis_model(
-    languages: tuple[str, ...], *, metrics: bool = False, relations: bool = False
+    languages: tuple[str, ...],
+    *,
+    metrics: bool = False,
+    relations: bool = False,
+    layer1: bool = False,
 ) -> type[QueryAnalysis]:
     """`QueryAnalysis` whose `searches` requires one text per language, so a
     strict schema cannot leave a corpus without its search text; with
     `metrics`, also the metric ids, with `relations` the relation kinds, risk
-    codes and SIC codes (only then, so the schema, prompt and cached replies
-    stay as before when the metric table or graph is off)."""
+    codes and SIC codes, with `layer1` the layer-1 asks (company facts,
+    cohort, ranking; implies `metrics`). Only then, so the schema, prompt and
+    cached replies stay as before when the metric table or graphs are off."""
 
     fields: dict[str, Any] = {
         code: (
@@ -95,7 +130,7 @@ def analysis_model(
     texts = create_model("SearchTexts", __base__=SearchTexts, **fields)
     extra: dict[str, Any] = (
         {"metrics": (list[str], Field(description="Metric ids the answer needs"))}
-        if metrics
+        if metrics or layer1
         else {}
     )
     if relations:
@@ -108,6 +143,35 @@ def analysis_model(
             "sic_codes": (
                 list[str],
                 Field(description="SIC codes of an industry the question names"),
+            ),
+        }
+    if layer1:
+        extra |= {
+            "company_facts": (
+                list[FactAskModel],
+                Field(description="Layer-1 facts about the named companies"),
+            ),
+            "cohort": (
+                list[CohortFilterModel],
+                Field(description="Conditions every listed company must meet"),
+            ),
+            "rank_order": (
+                Literal["none", "highest", "lowest"],
+                Field(description="Rank the listed companies by the first metric"),
+            ),
+            "rank_basis": (
+                Literal["company_total", "member_value"],
+                Field(
+                    description="Rank by the company total or by the value of "
+                    "the matched place/product/segment"
+                ),
+            ),
+            "rank_limit": (
+                int,
+                Field(
+                    description="How many the question asks for (top 5 -> 5); "
+                    "0 when not said"
+                ),
             ),
         }
     model: type[QueryAnalysis] = create_model(
@@ -155,6 +219,13 @@ class QueryPlan:
     relations: tuple[str, ...] = ()
     risk_codes: tuple[str, ...] = ()
     sic_codes: tuple[str, ...] = ()
+    # Layer-1 asks (`graph_facts`): facts of the named companies, AND-ed
+    # cohort conditions, and a ranking of the cohort by the first metric.
+    company_facts: tuple[FactAsk, ...] = ()
+    cohort: tuple[CohortFilter, ...] = ()
+    rank_order: Literal["none", "highest", "lowest"] = "none"
+    rank_basis: Literal["company_total", "member_value"] = "company_total"
+    rank_limit: int = 0
     source: Literal["llm", "rules"] = "rules"
     notes: tuple[str, ...] = field(default=())
 
@@ -181,6 +252,7 @@ def _system_prompt(
     *,
     metrics: bool = False,
     graph: GraphVocabulary | None = None,
+    layer1: bool = False,
 ) -> str:
     languages = _languages(corpora)
     lines = [
@@ -273,15 +345,22 @@ def _system_prompt(
             "('latest', 'gần nhất', 'hiện nay') without naming a period."
         ),
     ]
-    if metrics:
+    if metrics or layer1:
         lines.append(
             "- metrics: ids of the company-wide financial figures whose values the "
             "answer needs, including every input of a ratio or change ('R&D as a "
             "share of revenue' -> rd_expense, revenue); empty when it needs no "
-            "such value (risks to revenue growth, a segment, product or region "
-            "figure). Ids:"
+            + (
+                "such value (risks to revenue growth); for a segment, product or "
+                "region figure give the metric too (Japan revenue -> revenue). Ids:"
+                if layer1
+                else "such value (risks to revenue growth, a segment, product or "
+                "region figure). Ids:"
+            )
         )
         lines += [f"  - {metric}: {what}" for metric, what in METRICS.items()]
+    if layer1:
+        lines += _layer1_prompt()
     if graph is not None:
         lines.append(
             "- relations: kinds of relations between companies, people and risks "
@@ -303,6 +382,60 @@ def _system_prompt(
     return "\n".join(lines)
 
 
+def _layer1_prompt() -> list[str]:
+    """Prompt lines for the layer-1 asks (only with a layer-1 graph)."""
+
+    facts = [f"  - {name}: {kind.title}" for name, kind in KINDS.items() if kind.facts]
+    return [
+        (
+            "- company_facts: facts about the named companies read from their XBRL "
+            "and cover pages, one entry per kind, with names that narrow it "
+            '("Apple\'s iPhone revenue in FY2024" -> products ["iPhone"] plus '
+            'metrics revenue; "who audits Apple" -> auditors []; "8-Ks Apple '
+            'filed about executive changes in 2024" -> events_8k ["5.02"]); '
+            "empty when none. Kinds:"
+        ),
+        *facts,
+        (
+            "- cohort: only when the question asks WHICH companies (a list, count "
+            "or ranking) meet conditions; every condition they must all meet (at "
+            f'most {MAX_FILTERS}), kind plus names, or like_company for "the same '
+            "<kind> as company X\" ('companies audited by the same firm as Apple "
+            "that report revenue in China' -> [{auditors, [], Apple Inc.}, "
+            '{geographies, ["China"]}]). Extra kinds: sector (names from: '
+            f"{', '.join(SECTORS)}), industry (2-4 digit SIC codes: banks -> 602, "
+            "semiconductors -> 3674, oil and gas -> 13, REITs -> 6798). Empty for "
+            "questions about named companies only."
+        ),
+        (
+            "- names: places as English names (China, Germany, California) or "
+            "regions as filings write them (Europe, Asia Pacific, EMEA, "
+            "International); audit firms by firm name (Deloitte, PwC, Ernst & "
+            "Young, KPMG); exchanges NYSE / Nasdaq; products and segments as the "
+            "company names them (iPhone, Google Cloud, AWS). A firm, exchange, "
+            "product or place is never in companies."
+        ),
+        (
+            "- rank_order: highest / lowest when the question ranks the listed "
+            'companies by a figure (the first of metrics): "top 5 banks by '
+            'revenue in fiscal 2024" -> highest, rank_limit 5, metrics [revenue], '
+            'cohort [{industry, ["602"]}]; none otherwise.'
+        ),
+        (
+            "- rank_basis: member_value when the figure is that of the cohort's "
+            'place, product or segment ("most revenue from China"), else '
+            "company_total."
+        ),
+        "- rank_limit: the number asked (top 5 -> 5), 0 when not said.",
+        "- 8-K items:",
+        *(f"  - {code}: {title}" for code, title in EVENT_ITEMS.items()),
+        (
+            "- Years or quarters in which 8-Ks were filed are calendar unless the "
+            "user says fiscal."
+        ),
+    ]
+
+
 def analyze_query(  # noqa: PLR0913 - keyword-only optional asks
     question: str,
     corpora: Mapping[str, CorpusProfile],
@@ -311,30 +444,44 @@ def analyze_query(  # noqa: PLR0913 - keyword-only optional asks
     *,
     metrics: bool = False,
     graph: GraphVocabulary | None = None,
+    layer1: bool = False,
 ) -> QueryPlan:
     """The plan from the query model, or from rules when there is no model
     or its reply fails (the reason is kept in `notes`). `metrics`: also ask
     for metric ids (a metric table is loaded); `graph`: also ask for
-    relation kinds, risk codes and SIC codes (a graph store is given)."""
+    relation kinds, risk codes and SIC codes (a graph store is given);
+    `layer1`: also ask for layer-1 facts, cohort and ranking (a layer-1
+    graph is loaded; implies `metrics`)."""
 
     if chat is None:
         return rule_plan(
-            question, corpora, notes=("no query model: rules",), today=today
+            question,
+            corpora,
+            notes=("no query model: rules",),
+            today=today,
+            layer1=layer1,
         )
     try:
         analysis, _ = generate_structured(
             chat,
             [Message.user(question)],
             analysis_model(
-                _languages(corpora), metrics=metrics, relations=graph is not None
+                _languages(corpora),
+                metrics=metrics,
+                relations=graph is not None,
+                layer1=layer1,
             ),
             ChatOptions(
-                system=_system_prompt(corpora, today, metrics=metrics, graph=graph)
+                system=_system_prompt(
+                    corpora, today, metrics=metrics, graph=graph, layer1=layer1
+                )
             ),
         )
     except LLMError as error:
         reason = f"query model failed ({type(error).__name__}: {error}): rules"
-        return rule_plan(question, corpora, notes=(reason[:300],), today=today)
+        return rule_plan(
+            question, corpora, notes=(reason[:300],), today=today, layer1=layer1
+        )
     return with_search_texts(
         checked_plan(
             question,
@@ -489,6 +636,7 @@ def checked_plan(
     if unknown_metrics := sorted(set(asked_metrics) - set(metrics)):
         notes.append(f"unknown metrics dropped: {unknown_metrics}")
     relations, risks, sics = _graph_asks(analysis, risk_codes, notes)
+    layer1 = _layer1_asks(analysis, metrics, notes)
     filed = _with_months(filed, relative)
     return QueryPlan(
         question=question,
@@ -515,6 +663,11 @@ def checked_plan(
         relations=relations,
         risk_codes=risks,
         sic_codes=sics,
+        company_facts=layer1.facts,
+        cohort=layer1.cohort,
+        rank_order=layer1.rank_order,
+        rank_basis=layer1.rank_basis,
+        rank_limit=layer1.rank_limit,
         source="llm",
         notes=tuple(notes),
     )
@@ -537,6 +690,125 @@ def _graph_asks(
     if unknown := sorted({s.strip() for s in asked_sics} - set(sics)):
         notes.append(f"unreadable sic_codes dropped: {unknown}")
     return kept[0], kept[1], sics
+
+
+@dataclass(frozen=True)
+class _Layer1Asks:
+    facts: tuple[FactAsk, ...] = ()
+    cohort: tuple[CohortFilter, ...] = ()
+    rank_order: Literal["none", "highest", "lowest"] = "none"
+    rank_basis: Literal["company_total", "member_value"] = "company_total"
+    rank_limit: int = 0
+
+
+# Member kinds whose values a member_value ranking reads.
+_VALUE_KINDS = frozenset({"segments", "products", "geographies"})
+_FACT_KINDS = frozenset(k for k, spec in KINDS.items() if spec.facts)
+_COHORT_KINDS = frozenset(k for k, spec in KINDS.items() if spec.cohort)
+
+
+def _layer1_asks(
+    analysis: QueryAnalysis, metrics: tuple[str, ...], notes: list[str]
+) -> _Layer1Asks:
+    """Known layer-1 kinds with well-formed names (8-K item codes, sectors,
+    SIC prefixes), merged fact kinds, at most `MAX_FILTERS` cohort
+    conditions and a ranking only with a metric. Names are not checked
+    against the graph here (the resolver notes misses)."""
+
+    asked_facts: list[FactAskModel] = getattr(analysis, "company_facts", [])
+    asked_cohort: list[CohortFilterModel] = getattr(analysis, "cohort", [])
+    for name, kinds, allowed in (
+        ("company_facts", {a.kind for a in asked_facts}, _FACT_KINDS),
+        ("cohort", {c.kind for c in asked_cohort}, _COHORT_KINDS),
+    ):
+        if unknown := sorted(kinds - allowed):
+            notes.append(f"unknown {name} kinds dropped: {unknown}")
+    merged: dict[str, list[str]] = {}
+    for ask in asked_facts:
+        if ask.kind in _FACT_KINDS:
+            merged.setdefault(ask.kind, []).extend(ask.names)
+    facts = tuple(
+        FactAsk(kind, _layer1_names(kind, names, notes))
+        for kind, names in merged.items()
+    )
+    cohort = _layer1_cohort(asked_cohort, notes)
+    order: Literal["none", "highest", "lowest"] = getattr(
+        analysis, "rank_order", "none"
+    )
+    if order != "none" and not metrics:
+        notes.append("rank needs a metric: dropped")
+        order = "none"
+    if order == "none":
+        return _Layer1Asks(facts, cohort)
+    basis: Literal["company_total", "member_value"] = getattr(
+        analysis, "rank_basis", "company_total"
+    )
+    if basis == "member_value" and not any(
+        c.kind in _VALUE_KINDS and c.names for c in cohort
+    ):
+        notes.append(
+            "member_value rank needs a segment, product or geography name: "
+            "company_total"
+        )
+        basis = "company_total"
+    limit = min(max(int(getattr(analysis, "rank_limit", 0)), 0), MAX_ROWS)
+    return _Layer1Asks(facts, cohort, order, basis, limit)
+
+
+def _layer1_cohort(
+    asked: Iterable[CohortFilterModel], notes: list[str]
+) -> tuple[CohortFilter, ...]:
+    """Known cohort conditions with names or a like_company, the first
+    `MAX_FILTERS`."""
+
+    cohort: list[CohortFilter] = []
+    for item in asked:
+        if item.kind not in _COHORT_KINDS:
+            continue
+        names = _layer1_names(item.kind, item.names, notes)
+        like = (item.like_company or "").strip() or None
+        if not names and like is None:
+            notes.append(f"cohort {item.kind} without names or like_company dropped")
+            continue
+        cohort.append(CohortFilter(item.kind, names, like))
+    if len(cohort) > MAX_FILTERS:
+        notes.append(f"cohort cut to {MAX_FILTERS} conditions")
+    return tuple(cohort[:MAX_FILTERS])
+
+
+def _layer1_names(
+    kind: str, values: Iterable[str], notes: list[str]
+) -> tuple[str, ...]:
+    """Names of one ask: stripped, deduped case-insensitively, read as 8-K
+    item codes, SIC prefixes or sectors for those kinds, at most
+    `MAX_NAMES`."""
+
+    stripped = [v.strip() for v in values if v.strip()]
+    if kind == "events_8k":
+        codes = [(v, item_code(v) or "") for v in stripped]
+        kept = [c for _, c in codes if c in EVENT_ITEMS]
+        bad = [v for v, c in codes if c not in EVENT_ITEMS]
+        what = "unknown 8-K items"
+    elif kind == "industry":
+        kept = list(sic_codes(stripped))
+        bad = [v for v in stripped if v not in kept]
+        what = "unreadable SIC codes"
+    elif kind == "sector":
+        sectors = [(v, sector_name(v) or "") for v in stripped]
+        kept = [s for _, s in sectors if s]
+        bad = [v for v, s in sectors if not s]
+        what = "unknown sectors"
+    else:
+        kept, bad, what = stripped, [], ""
+    if bad:
+        notes.append(f"{what} dropped: {bad}")
+    first: dict[str, str] = {}
+    for value in kept:
+        first.setdefault(value.casefold(), value)
+    unique = list(first.values())
+    if len(unique) > MAX_NAMES:
+        notes.append(f"{kind} names cut to {MAX_NAMES}: {unique[MAX_NAMES:]}")
+    return tuple(unique[:MAX_NAMES])
 
 
 def _plan_years(
@@ -1232,9 +1504,12 @@ def rule_plan(
     corpora: Mapping[str, CorpusProfile],
     notes: tuple[str, ...] = (),
     today: date | None = None,
+    *,
+    layer1: bool = False,
 ) -> QueryPlan:
     """Language, years, periods, filing months, forms, topics and recency
-    from patterns; relative years against `today`."""
+    from patterns; relative years against `today`. With `layer1`, also
+    single-company layer-1 fact kinds from keywords (no cohort or ranking)."""
 
     relative = read_relative(question, today)
     words = _read_periods(relative.text)
@@ -1278,9 +1553,38 @@ def rule_plan(
         and bool(_LATEST.search(question)),
         filed_months=filed,
         fiscal_offsets=relative.offsets,
+        company_facts=_rule_facts(question, asked) if layer1 else (),
         source="rules",
-        notes=notes,
+        notes=(*notes, "rules: no layer-1 cohort or ranking") if layer1 else notes,
     )
+
+
+# Layer-1 fact kinds named by keywords (rules fallback).
+_FACT_WORDS = (
+    ("auditors", re.compile(r"\baudit(s|ed|or|ors|ing firm| firm)\b|kiểm toán",
+                            re.IGNORECASE)),
+    ("exchanges", re.compile(r"(?<!foreign )\bexchanges?\b(?! rate| commission)|"
+                             r"\blisted on\b|niêm yết", re.IGNORECASE)),
+    ("segments", re.compile(r"\bsegments?\b|phân khúc|mảng kinh doanh",
+                            re.IGNORECASE)),
+    ("products", re.compile(r"\bproduct lines?\b|\bproducts?\b|sản phẩm",
+                            re.IGNORECASE)),
+    ("geographies", re.compile(r"\bgeograph\w*|\bcountr(y|ies)\b|\bregions?\b|"
+                               r"khu vực|quốc gia", re.IGNORECASE)),
+)  # fmt: skip
+_ITEM_WORDS = re.compile(r"\bitem\s+(\d\.\d{2})\b", re.IGNORECASE)
+
+
+def _rule_facts(question: str, forms: tuple[str, ...]) -> tuple[FactAsk, ...]:
+    """Fact kinds the question's keywords name, all values; 8-K item codes
+    only in a question about an 8-K."""
+
+    facts = [FactAsk(kind) for kind, words in _FACT_WORDS if words.search(question)]
+    if "8-K" in forms or _EVENT_TOPIC.search(question):
+        codes = (item_code(m.group(1)) or "" for m in _ITEM_WORDS.finditer(question))
+        if items := tuple(dict.fromkeys(c for c in codes if c in EVENT_ITEMS)):
+            facts.append(FactAsk("events_8k", items))
+    return tuple(facts)
 
 
 # Relative time, read against today, only in a question naming no year of

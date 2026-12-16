@@ -47,7 +47,7 @@ from src.evals.testset import (
     XbrlFact,
     whole_number,
 )
-from src.evals.universe import CompanyProfile, display_name
+from src.rag_engine.universe import CompanyProfile, display_name
 
 Kind = Literal["annual", "quarter", "instant"]
 ANNUAL_DAYS = range(350, 381)

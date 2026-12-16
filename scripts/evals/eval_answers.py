@@ -2,6 +2,7 @@
 
 Run:     eval_answers.py [--questions Q] [--judge] [--resume RUN_DIR]
 Rejudge: eval_answers.py --rejudge RUN_DIR  (stored answers, new run directory)
+Compare: eval_answers.py --compare RUN_DIR RUN_DIR ...  (paired sign-flip tests)
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from src.evals.answer_eval import (
     Judge,
     Steps,
     collect,
+    compare_answers,
     rejudge,
     to_retry,
     write_outputs,
@@ -36,12 +38,14 @@ from src.evals.retrieval_eval import (
     select,
 )
 from src.evals.runs import (
+    STRUCTURED_DEFAULTS,
     add_set_arguments,
     differences,
     new_run_dir,
     questions_entry,
     read_config,
     retriever_models,
+    structured_config,
 )
 from src.evals.testset import EvalQuestion, SetManifest, dump_json, read_jsonl
 from src.llm import get_chat
@@ -66,6 +70,7 @@ RESUME_KEYS = (
     "models",
     "settings",
     "chunks_rules_version",
+    *STRUCTURED_DEFAULTS,
 )
 SHOWN = ("answer.value", "answer.false_refusal", "answer.citation_evidence")
 
@@ -82,6 +87,11 @@ def parse_args() -> argparse.Namespace:
     runs = parser.add_mutually_exclusive_group()
     runs.add_argument("--resume", type=Path, help="Run directory to continue")
     runs.add_argument("--rejudge", type=Path, help="Run directory to judge again")
+    runs.add_argument(
+        "--compare", type=Path, nargs="+", help="Run directories (first = baseline)"
+    )
+    parser.add_argument("--max-p", type=float, default=0.05)
+    parser.add_argument("--out", type=Path, help="compare.md path")
     args = parser.parse_args()
     args.gold_dir = args.gold_dir or args.data_dir
     if args.llm_cache_dir is None:
@@ -166,6 +176,7 @@ def run(args: argparse.Namespace) -> int:
             "judge": args.judge_profile if args.judge else None,
         },
         "settings": asdict(RetrieverSettings()),
+        **structured_config(args),
     }
     if args.resume:
         run_dir = args.resume
@@ -205,12 +216,29 @@ def run(args: argparse.Namespace) -> int:
     return finish(run_dir, config, questions)
 
 
+def run_compare(args: argparse.Namespace) -> int:
+    if len(args.compare) < 2:
+        print("--compare needs two run directories or more", file=sys.stderr)
+        return 2
+    try:
+        text = compare_answers(args.compare, args.max_p)
+    except ValueError as error:
+        print(f"cannot compare: {error}", file=sys.stderr)
+        return 2
+    out = args.out or args.compare[0] / "compare.md"
+    out.write_text(text, encoding="utf-8")
+    print(out)
+    return 0
+
+
 def main() -> int:
     """Exit 0 when every pair was answered without degrading, 1 when an
     error or a degraded row remains (resume to retry), 2 on bad input."""
 
     args = parse_args()
     configure_logging(quiet_http=True)
+    if args.compare:
+        return run_compare(args)
     return run_rejudge(args) if args.rejudge else run(args)
 
 

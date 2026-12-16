@@ -26,6 +26,12 @@ applicable):
 - `answer.citation_evidence`: answerable non-refusals citing a passage that
   holds an evidence chunk.
 - `answer.language`: written in the question's language.
+- Graph questions (`question.graph`, `graph_match`): `answer.item_recall`
+  (answer items named), `answer.set_precision` / `answer.set_f1` (set
+  shape; cohort non-items and distractors count as wrong), `answer.exact`
+  (per shape), `answer.order` by `ranking_holds_graph`. Their evidence
+  groups are the answer items: a passage holds the items it covers
+  (`graph_match.item_covered`).
 
 With a judge: `judge.correct` / `judge.partial` / `judge.incorrect` shares
 and `judge.faithful` (non-refusals).
@@ -40,8 +46,15 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from src.data_pipeline.storage.bronze import sha256_file
 from src.evals.answer_judge import Judgment
 from src.evals.checks import denies_premise, ranking_holds, states_computed_answer
+from src.evals.graph_match import (
+    answer_exact,
+    covered_items,
+    ranking_holds_graph,
+    set_scores,
+)
 from src.evals.numbers import expected_amount, states_expected, text_states
 from src.evals.retrieval_eval import (
     Groups,
@@ -56,7 +69,8 @@ from src.evals.retrieval_eval import (
     retried,
     retrieval_degraded,
 )
-from src.evals.testset import EvalQuestion, Language
+from src.evals.runs import paired_compare, read_config
+from src.evals.testset import EvalQuestion, Language, read_jsonl
 from src.llm import LLMError
 from src.rag_engine.generation.answer import Answer
 from src.rag_engine.retrieval.expand import Passage
@@ -71,11 +85,21 @@ ANSWER_METRICS = (
     "answer.cited",
     "answer.citation_evidence",
     "answer.language",
+    "answer.item_recall",
+    "answer.set_precision",
+    "answer.set_f1",
+    "answer.exact",
+)
+GRAPH_METRICS = (
+    "answer.item_recall",
+    "answer.set_precision",
+    "answer.set_f1",
+    "answer.exact",
 )
 JUDGE_METRICS = ("judge.correct", "judge.partial", "judge.incorrect", "judge.faithful")
 METRIC_KEYS = (*ANSWER_METRICS, *JUDGE_METRICS)
-# Shown in the report only when a row has them (ranking questions).
-OPTIONAL_KEYS = frozenset({"answer.order"})
+# Shown in the report only when a row has them (ranking, graph questions).
+OPTIONAL_KEYS = frozenset({"answer.order", *GRAPH_METRICS})
 # Columns of the per-type and per-tag tables.
 BREAKDOWN_KEYS = (
     "answer.value",
@@ -89,6 +113,17 @@ FAIL_AT_ONE = frozenset({"answer.false_refusal"})
 NOT_FAILURES = frozenset({"judge.partial", "judge.incorrect"})
 VALUE_TYPES = frozenset({"numeric", "table_lookup", "calc", "false_premise"})
 RETRIEVAL_SPLITS = ("found", "missed")
+# `--compare` metrics (re-scored from each run's stored answers).
+COMPARE_METRICS = (
+    "answer.exact",
+    "answer.item_recall",
+    "answer.set_f1",
+    "answer.order",
+    "judge.correct",
+    "answer.false_refusal",
+    "answer.citation_evidence",
+)
+ANSWERS_FILE = "answers.jsonl"
 EXCERPT_CHARS = 160
 JUDGE_FAILED = "judge failed"
 _CITATION = re.compile(r"\[\d+(?:\s*,\s*\d+)*\]")
@@ -175,11 +210,16 @@ def answer_row(
     except SERVER_ERRORS as error:
         return row | {"error": _error(error)}
     passages = passage_rows(result, groups)
+    size = len(groups)
+    if question.graph is not None:  # evidence groups = answer items
+        for p in passages:
+            p["evidence_groups"] = covered_items(p, question.graph)
+        size = len(question.graph.items)
     found = {i for p in passages for i in p["evidence_groups"]}
     row |= {
         "passages": passages,
         "retrieval": {
-            "groups_found": [i in found for i in range(len(groups))],
+            "groups_found": [i in found for i in range(size)],
             "plan_source": result.plan.source,
             "notes": result.notes,
         },
@@ -287,10 +327,34 @@ def answer_order(question: EvalQuestion, text: str, asked: str) -> bool | None:
     only when the question `asked` or the answer wants the lowest (None for
     other questions)."""
 
+    if question.graph is not None:
+        if question.graph.shape != "ranking":
+            return None
+        anchors = {c.cik for c in question.companies}
+        return ranking_holds_graph(text, question.graph, asked, anchors=anchors)
     computed = question.computed
     if question.question_type != "ranking" or computed is None:
         return None
     return ranking_holds(computed, question.companies, text, asked)
+
+
+def graph_metrics(
+    question: EvalQuestion, text: str, asked: str
+) -> dict[str, float | None]:
+    """item recall (every shape), set precision and F1 (set shape), exact."""
+
+    graph = question.graph
+    if graph is None:
+        return {}
+    anchors = {c.cik for c in question.companies}
+    recall, precision, f1 = set_scores(text, graph, anchors)
+    is_set = graph.shape == "set"
+    return {
+        "answer.item_recall": recall,
+        "answer.set_precision": precision if is_set else None,
+        "answer.set_f1": f1 if is_set else None,
+        "answer.exact": float(answer_exact(text, graph, asked, anchors=anchors)),
+    }
 
 
 def _judge_metrics(judgment: Mapping[str, Any] | None) -> dict[str, float | None]:
@@ -326,6 +390,11 @@ def row_metrics(question: EvalQuestion, row: Row) -> dict[str, float | None]:
         else answer_order(question, answer.text, row.get("question", ""))
     )
     vietnamese = is_vietnamese(answer.text)
+    graph = (
+        {}
+        if refused or question.graph is None
+        else graph_metrics(question, answer.text, row.get("question", ""))
+    )
     return {
         "answer.value": None if value is None else float(value),
         "answer.order": None if order is None else float(order),
@@ -338,6 +407,7 @@ def row_metrics(question: EvalQuestion, row: Row) -> dict[str, float | None]:
             else None
         ),
         "answer.language": float(vietnamese == (row["language"] == "vi")),
+        **graph,
         **_judge_metrics(row.get("judgment")),
     }
 
@@ -489,6 +559,11 @@ def render_report(
             if any(s.question.tags for s in scored)
             else []
         ),
+        *(
+            breakdown(scored, "template", languages, _breakdown_keys(scored))
+            if any(s.question.graph for s in scored)
+            else []
+        ),
         "## Failing rows",
         "",
         *(_failure_lines(scored) or ["None."]),
@@ -507,8 +582,16 @@ def render_report(
 
 
 def _breakdown_keys(scored: Sequence[Scored]) -> list[str]:
-    order = any(s.metrics.get("answer.order") is not None for s in scored)
-    return [BREAKDOWN_KEYS[0], *(["answer.order"] * order), *BREAKDOWN_KEYS[1:]]
+    def present(key: str) -> list[str]:
+        return [key] if any(s.metrics.get(key) is not None for s in scored) else []
+
+    return [
+        BREAKDOWN_KEYS[0],
+        *present("answer.order"),
+        *present("answer.exact"),
+        *present("answer.set_f1"),
+        *BREAKDOWN_KEYS[1:],
+    ]
 
 
 def write_outputs(
@@ -516,7 +599,7 @@ def write_outputs(
 ) -> list[Scored]:
     """Score `answers.jsonl`; write `scores.json` and `report.md`."""
 
-    rows = load_rows(run_dir / "answers.jsonl")
+    rows = load_rows(run_dir / ANSWERS_FILE)
     scored = score(questions, rows)
     (run_dir / "scores.json").write_text(
         json.dumps(summary(scored, config["languages"]), indent=2) + "\n",
@@ -525,3 +608,31 @@ def write_outputs(
     report = render_report(config, scored, rows)
     (run_dir / "report.md").write_text(report, encoding="utf-8")
     return scored
+
+
+def compare_answers(run_dirs: Sequence[Path], max_p: float = 0.05) -> str:
+    """`paired_compare` of answer runs: rows re-scored with `row_metrics`
+    from each run's `answers.jsonl` and its questions file (unchanged since
+    the run, else ValueError); per question type, and per template when
+    the set has graph questions."""
+
+    loaded: dict[Path, list[EvalQuestion]] = {}
+
+    def questions_of(run_dir: Path) -> list[EvalQuestion]:
+        if run_dir not in loaded:
+            entry = read_config(run_dir)["questions"]
+            path = Path(entry["path"])
+            if not path.exists() or sha256_file(path) != entry["sha256"]:
+                raise ValueError(f"{path} changed since {run_dir.name}")
+            loaded[run_dir] = read_jsonl(path, EvalQuestion)
+        return loaded[run_dir]
+
+    def metric_rows(run_dir: Path) -> dict[tuple[str, str], dict[str, float | None]]:
+        scored = score(questions_of(run_dir), load_rows(run_dir / ANSWERS_FILE))
+        return {(s.question.id, s.row["language"]): s.metrics for s in scored}
+
+    questions = questions_of(run_dirs[0])
+    dimensions = {"question_type": {q.id: str(q.question_type) for q in questions}}
+    if any(q.graph for q in questions):
+        dimensions["template"] = {q.id: q.cell.get("template", "-") for q in questions}
+    return paired_compare(run_dirs, metric_rows, COMPARE_METRICS, dimensions, max_p)

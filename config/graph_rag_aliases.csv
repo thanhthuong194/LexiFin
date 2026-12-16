@@ -1,0 +1,27 @@
+kind,alias,target
+geographies,UK,geo:country:GB
+geographies,U.K.,geo:country:GB
+geographies,Britain,geo:country:GB
+geographies,Great Britain,geo:country:GB
+geographies,PRC,geo:country:CN
+geographies,Mainland China,geo:country:CN
+geographies,USA,geo:country:US
+geographies,US,geo:country:US
+geographies,U.S.,geo:country:US
+geographies,Korea,geo:country:KR
+geographies,South Korea,geo:country:KR
+geographies,Holland,geo:country:NL
+geographies,International,geo:us-gaap:NonUsMember
+geographies,Outside the United States,geo:us-gaap:NonUsMember
+geographies,Foreign,geo:us-gaap:NonUsMember
+auditors,Deloitte,auditor:pcaob:34
+auditors,EY,auditor:pcaob:42
+auditors,Ernst & Young,auditor:pcaob:42
+auditors,PwC,auditor:pcaob:238
+auditors,PricewaterhouseCoopers,auditor:pcaob:238
+auditors,KPMG,auditor:pcaob:185
+exchanges,NYSE,exchange:NYSE
+exchanges,New York Stock Exchange,exchange:NYSE
+exchanges,Nasdaq,exchange:NASDAQ
+products,AWS,Amazon Web Services
+segments,AWS,Amazon Web Services

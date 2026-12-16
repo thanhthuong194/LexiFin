@@ -37,6 +37,7 @@ RELATIONS: Mapping[str, str] = {
     "industry or among named companies)",
 }
 PAIRS = frozenset({"shared_suppliers", "people_at_both"})
+GRAPH_CORPUS = "graph"
 MAX_ROWS = 60
 HEADER = "subject | relation | object | first seen | last seen | filings | confidence"
 _SIC = re.compile(r"\d{2,4}")
@@ -182,7 +183,7 @@ def _passage(
         context=f"{name} | graph: {kind}",
         text=text,
         tokens=len(text) // 4,
-        corpus="graph",
+        corpus=GRAPH_CORPUS,
         company_name=name,
         cik=cik,
         form="graph",

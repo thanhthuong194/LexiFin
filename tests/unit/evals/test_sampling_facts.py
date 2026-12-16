@@ -37,7 +37,7 @@ from src.evals.sampling_facts import (
     ranking_options,
 )
 from src.evals.testset import XbrlFact
-from src.evals.universe import CompanyProfile
+from src.rag_engine.universe import CompanyProfile
 
 pytestmark = pytest.mark.unit
 

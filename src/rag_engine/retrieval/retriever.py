@@ -17,11 +17,17 @@
    within a token budget (`expand`).
 8. When the question asks for metrics of named companies and a metric table
    is given, their exact XBRL values go before the text passages (`metrics`).
+8b. When the question asks for layer-1 facts (auditors, segments, 8-K
+   items…) of named companies, or for a cohort or ranking, and a layer-1
+   graph is given, those passages go after the metric passages
+   (`graph_facts`).
 9. When the question asks for relations (customers, suppliers, officers…)
    and a graph store is given, one passage per relation kind and company
-   from the graph goes after the metric passages (`relations`).
-Online, Qdrant, the model servers, the metric table (read from Gold once)
-and the graph store are read.
+   from the graph goes after the layer-1 passages (`relations`).
+Without text search (`Retriever.text_search = False`), steps 3-7 are skipped: companies
+and the plan are still resolved and steps 8-9 still run.
+Online, Qdrant, the model servers, the metric table and layer-1 graph (read
+from Gold once) and the graph store are read.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ from src.rag_engine.retrieval.companies import Company, CompanyIndex
 from src.rag_engine.retrieval.corpora import CORPORA, CorpusProfile
 from src.rag_engine.retrieval.dedup import dedupe
 from src.rag_engine.retrieval.expand import ExpandSettings, Passage, expand
+from src.rag_engine.retrieval.graph_facts import Layer1Graph, Layer1Request
 from src.rag_engine.retrieval.metrics import MetricRequest, MetricTable
 from src.rag_engine.retrieval.query import QueryPlan, analyze_query
 from src.rag_engine.retrieval.relations import (
@@ -171,14 +178,15 @@ def _params(client: QdrantClient, collection: str) -> models.SearchParams:
 
 @dataclass(frozen=True)
 class Models:
-    """Model servers retrieval calls, and the metric table and graph store it
-    reads; only the embedder is required."""
+    """Model servers retrieval calls, and the metric table, graph store and
+    layer-1 graph it reads; only the embedder is required."""
 
     embedder: EmbeddingModel
     chat: ChatModel | None = None
     reranker: Reranker | None = None
     metrics: MetricTable | None = None
     graph: GraphStore | None = None
+    layer1: Layer1Graph | None = None
 
 
 class Retriever:
@@ -193,6 +201,11 @@ class Retriever:
         self.client = client
         self.metrics = servers.metrics
         self.graph = servers.graph
+        self.layer1 = servers.layer1
+        # False (`--no-text`): no chunk search, rerank or expansion, only the
+        # structured passages. Set after construction, not a settings field,
+        # so stored settings (eval --resume) stay unchanged.
+        self.text_search = True
         # Read once: the risk codes the query model may ask the graph for.
         self.vocabulary = (
             GraphVocabulary(risk_codes(self.graph)) if self.graph is not None else None
@@ -218,6 +231,13 @@ class Retriever:
             )
         if not self.targets:
             raise ValueError(f"no corpus to search: {'; '.join(self.notes)}")
+        # First ticker per CIK from the company directories (layer-1 names;
+        # universe profiles win inside the graph).
+        self._tickers: dict[str, str] = {}
+        for target in self.targets.values():
+            for company in target.companies.companies:
+                if company.tickers:
+                    self._tickers.setdefault(company.cik, company.tickers[0])
 
     def retrieve(self, question: str) -> RetrievalResult:
         timings: dict[str, float] = {}
@@ -231,6 +251,7 @@ class Retriever:
             today,
             metrics=self.metrics is not None,
             graph=self.vocabulary,
+            layer1=self.layer1 is not None,
         )
         timings["analyze_s"] = time.perf_counter() - started
         notes = [*plan.notes]
@@ -238,6 +259,67 @@ class Retriever:
         mark = time.perf_counter()
         planned = self._plan_searches(plan, notes)
         timings["filters_s"] = time.perf_counter() - mark
+        if self.text_search:
+            candidates, selected, passages, used, rerank_skipped, pre_rank = (
+                self._text_passages(plan, planned, notes, timings)
+            )
+        else:
+            notes.append("text search off: structured passages only")
+            candidates, selected, passages, used = [], [], [], []
+            rerank_skipped, pre_rank = False, {}
+        mark = time.perf_counter()
+        metric_passages = self._metric_passages(plan, planned.companies, notes)
+        timings["metrics_s"] = time.perf_counter() - mark
+        mark = time.perf_counter()
+        layer1_passages = self._layer1_passages(plan, planned.companies, notes)
+        timings["layer1_s"] = time.perf_counter() - mark
+        mark = time.perf_counter()
+        graph_passages = self._graph_passages(plan, planned.companies, notes)
+        timings["graph_s"] = time.perf_counter() - mark
+        passages = metric_passages + layer1_passages + graph_passages + passages
+        timings["total_s"] = time.perf_counter() - started
+        result = RetrievalResult(
+            question=question,
+            plan=plan,
+            passages=passages,
+            ranking=_ranking(candidates, pre_rank, {c.hit.point_id for c in selected}),
+            companies=planned.companies,
+            unresolved_companies=planned.unresolved,
+            filters=planned.filters,
+            notes=[*self.notes, *notes],
+            timings={k: round(v, 3) for k, v in timings.items()},
+            searches=used,
+            rerank_skipped=rerank_skipped,
+        )
+        logger.info(
+            "retrieval_completed",
+            source=plan.source,
+            corpora=list(plan.corpora),
+            candidates=len(candidates),
+            passages=len(passages),
+            context_tokens=result.context_tokens,
+            **result.timings,
+        )
+        return result
+
+    def _text_passages(
+        self,
+        plan: QueryPlan,
+        planned: _Planned,
+        notes: list[str],
+        timings: dict[str, float],
+    ) -> tuple[
+        list[Candidate],
+        list[Candidate],
+        list[Passage],
+        list[SearchUsed],
+        bool,
+        dict[str, int],
+    ]:
+        """Steps 3-7: candidates (ranked), the selected ones, their passages,
+        the searches as run, whether the reranker was skipped, and each
+        candidate's fused rank before rerank."""
+
         candidates, period_kept, used = self._candidates(
             plan, planned.searches, notes, timings
         )
@@ -267,37 +349,35 @@ class Retriever:
         )
         passages = self._expand(selected, budget)
         timings["expand_s"] = time.perf_counter() - mark
-        mark = time.perf_counter()
-        metric_passages = self._metric_passages(plan, planned.companies, notes)
-        timings["metrics_s"] = time.perf_counter() - mark
-        mark = time.perf_counter()
-        graph_passages = self._graph_passages(plan, planned.companies, notes)
-        timings["graph_s"] = time.perf_counter() - mark
-        passages = metric_passages + graph_passages + passages
-        timings["total_s"] = time.perf_counter() - started
-        result = RetrievalResult(
-            question=question,
-            plan=plan,
-            passages=passages,
-            ranking=_ranking(candidates, pre_rank, {c.hit.point_id for c in selected}),
-            companies=planned.companies,
-            unresolved_companies=planned.unresolved,
-            filters=planned.filters,
-            notes=[*self.notes, *notes],
-            timings={k: round(v, 3) for k, v in timings.items()},
-            searches=used,
-            rerank_skipped=rerank_skipped,
+        return candidates, selected, passages, used, rerank_skipped, pre_rank
+
+    def _layer1_passages(
+        self, plan: QueryPlan, companies: Sequence[dict[str, str]], notes: list[str]
+    ) -> list[Passage]:
+        if self.layer1 is None or not (
+            plan.company_facts or plan.cohort or plan.rank_order != "none"
+        ):
+            return []
+        named = dict.fromkeys((c["cik"], c["company_name"]) for c in companies)
+        passages, layer1_notes = self.layer1.passages(
+            Layer1Request(
+                companies=tuple(named),
+                facts=plan.company_facts,
+                cohort=plan.cohort,
+                metrics=plan.metrics,
+                fiscal_years=plan.fiscal_years,
+                fiscal_periods=plan.fiscal_periods,
+                calendar=plan.calendar,
+                filed_months=plan.filed_months,
+                rank_order=plan.rank_order,
+                rank_basis=plan.rank_basis,
+                rank_limit=plan.rank_limit,
+            ),
+            self.metrics,
+            self._tickers,
         )
-        logger.info(
-            "retrieval_completed",
-            source=plan.source,
-            corpora=list(plan.corpora),
-            candidates=len(candidates),
-            passages=len(passages),
-            context_tokens=result.context_tokens,
-            **result.timings,
-        )
-        return result
+        notes += layer1_notes
+        return passages
 
     def _metric_passages(
         self, plan: QueryPlan, companies: Sequence[dict[str, str]], notes: list[str]
@@ -411,6 +491,9 @@ class Retriever:
                 # passages would answer the wrong question.
                 notes.append(f"{name}: not searched, no named company is in it")
                 planned.filters[name] = []
+                continue
+            if not self.text_search:
+                planned.filters[name] = _describe(plan, companies, None)
                 continue
             ladders = self._scopes(target, plan, companies)
             planned.searches += [

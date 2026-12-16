@@ -914,50 +914,6 @@ def read_fact_candidates(
 
 # --- company headers (former names, SIC) -------------------------------------------
 
-# (first SIC code, last SIC code, sector named as IVV holdings name it); the
-# first matching range wins, so narrow ranges come before their division.
-_SIC_SECTORS: tuple[tuple[int, int, str], ...] = (
-    (1300, 1399, "Energy"),
-    (1000, 1499, "Materials"),
-    (2830, 2836, "Health Care"),
-    (2900, 2999, "Energy"),
-    (3570, 3579, "Information Technology"),
-    (3600, 3699, "Information Technology"),
-    (3710, 3716, "Consumer Discretionary"),
-    (3840, 3851, "Health Care"),
-    (3800, 3899, "Information Technology"),
-    (2000, 2199, "Consumer Staples"),
-    (2200, 2399, "Consumer Discretionary"),
-    (2700, 2799, "Communication"),
-    (2400, 3499, "Materials"),
-    (3500, 3799, "Industrials"),
-    (3900, 3999, "Consumer Discretionary"),
-    (100, 999, "Consumer Staples"),
-    (1500, 1799, "Industrials"),
-    (4800, 4899, "Communication"),
-    (4900, 4999, "Utilities"),
-    (4000, 5199, "Industrials"),
-    (5400, 5499, "Consumer Staples"),
-    (5200, 5999, "Consumer Discretionary"),
-    (6500, 6553, "Real Estate"),
-    (6798, 6798, "Real Estate"),
-    (6000, 6799, "Financials"),
-    (7370, 7379, "Information Technology"),
-    (7800, 7899, "Communication"),
-    (8000, 8099, "Health Care"),
-    (7000, 7999, "Consumer Discretionary"),
-    (8100, 8999, "Industrials"),
-)
-
-
-def sic_sector(sic: str | None) -> str | None:
-    """A GICS-like sector for an SIC code (fallback when IVV has none)."""
-
-    if not sic or not sic.isdigit():
-        return None
-    code = int(sic)
-    return next((name for low, high, name in _SIC_SECTORS if low <= code <= high), None)
-
 
 @dataclass(frozen=True, slots=True)
 class CompanyHeader:

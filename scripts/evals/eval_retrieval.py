@@ -34,12 +34,14 @@ from src.evals.retrieval_eval import (
     write_outputs,
 )
 from src.evals.runs import (
+    STRUCTURED_DEFAULTS,
     add_set_arguments,
     differences,
     new_run_dir,
     questions_entry,
     read_config,
     retriever_models,
+    structured_config,
 )
 from src.evals.testset import EvalQuestion, SetManifest, dump_json, read_jsonl
 from src.rag_engine.retrieval.factory import (
@@ -61,6 +63,7 @@ RESUME_KEYS = (
     "models",
     "settings",
     "collections",
+    *STRUCTURED_DEFAULTS,
 )
 
 
@@ -118,6 +121,7 @@ def run(args: argparse.Namespace) -> int:
             "rerank": None if args.no_rerank else args.rerank_profile,
         },
         "settings": asdict(RetrieverSettings()),
+        **structured_config(args),
     }
     if args.resume:
         run_dir = args.resume

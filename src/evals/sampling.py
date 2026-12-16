@@ -55,7 +55,6 @@ from src.evals.sampling_data import (
     read_chunk_texts,
     read_company_headers,
     read_fact_candidates,
-    sic_sector,
 )
 from src.evals.sampling_facts import (
     FactInputs,
@@ -81,9 +80,10 @@ from src.evals.testset import (
     read_jsonl,
     whole_number,
 )
-from src.evals.universe import CompanyProfile, OutsideCompany, load_universe
+from src.evals.universe import OutsideCompany
 from src.evals.universe import outside_companies as universe_outside
 from src.rag_engine.retrieval.companies import normalize_name
+from src.rag_engine.universe import CompanyProfile, company_sector, load_universe
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -134,15 +134,27 @@ V2DEV_PLAN: dict[QuestionType, int] = {
     "unanswerable": 5,
     "event_8k": 5,
 }
+# Graph tasks from Gold layer 1 (exact quotas for 120; per-template quotas in
+# graph_templates.TEMPLATES).
+GRAPH_TYPE_QUOTAS: dict[QuestionType, int] = {
+    "relation": 30,
+    "aggregation": 25,
+    "ranking": 20,
+    "multi_hop": 25,
+    "temporal_change": 20,
+}
 PLANS: dict[str, dict[QuestionType, int]] = {
     "v1": DEFAULT_PLAN,
     "v2": V2_PLAN,
     "v2dev": V2DEV_PLAN,
+    "v2graph": GRAPH_TYPE_QUOTAS,
 }
 # Plans read with v2 inputs (universe, strata, tags, hard negatives).
 V2_PLANS = frozenset({"v2", "v2dev"})
 # `relative_time` tasks a plan aims for at its plan total (scaled with it).
-MIN_RELATIVE: dict[str, int] = {"v2dev": 20}
+MIN_RELATIVE: dict[str, int] = {"v2dev": 20, "v2graph": 15}
+# Plans sampled from Gold layer 1 only (`sampling_graph`; no chunks read).
+GRAPH_PLANS = frozenset({"v2graph"})
 # Types extra v2 tasks go to (one passage, large pools).
 EXTRA_TYPES: tuple[QuestionType, ...] = ("fact", "table_lookup", "list", "summary")
 # Every type in task-ID rotation order (v1 types first, as v1 had them).
@@ -1752,8 +1764,7 @@ def company_directory(
     directory: dict[str, CompanyRef] = {}
     for cik, ref in stats.companies.items():
         header = headers.get(cik, CompanyHeader())
-        profile = profiles.get(cik)
-        sector = (profile.sector if profile else None) or sic_sector(header.sic)
+        sector = company_sector(profiles.get(cik), header.sic)
         directory[cik] = ref.model_copy(
             update={"former_names": header.former_names, "sector": sector}
         )
@@ -1919,9 +1930,22 @@ def _log_shortfall(
 def sample_tasks(
     data_dir: Path, gold_dir: Path, settings: SampleSettings
 ) -> tuple[list[EvalTask], int | None]:
+    """Tasks of `settings.plan_id` and the chunks' rules version (None for
+    graph plans, which read Gold layer 1 only)."""
+
+    if settings.plan_id in GRAPH_PLANS:
+        # Imported here: sampling_graph imports this module.
+        from src.evals.sampling_graph import sample_graph_tasks
+
+        return sample_graph_tasks(data_dir, gold_dir, settings), None
+    return _sample_passage_tasks(data_dir, gold_dir, settings)
+
+
+def _sample_passage_tasks(
+    data_dir: Path, gold_dir: Path, settings: SampleSettings
+) -> tuple[list[EvalTask], int | None]:
     """Read Gold and Silver, plan every task, fetch the picked texts; also
     returns the chunks' rules version."""
-
     quotas, extra = plan_quotas(settings.total, settings.plan_id)
     v2 = (
         _V2.read(data_dir, settings, quotas.get("unanswerable", 0))

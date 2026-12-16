@@ -7,9 +7,11 @@ from typing import Any
 
 import pytest
 
+from src.data_pipeline.storage.bronze import sha256_file
 from src.evals.answer_eval import (
     Steps,
     collect,
+    compare_answers,
     failed_metrics,
     is_vietnamese,
     rejudge,
@@ -20,13 +22,22 @@ from src.evals.answer_eval import (
     write_outputs,
 )
 from src.evals.answer_judge import Judgment
+from src.evals.graph_templates import TEMPLATES, answer_for
 from src.evals.retrieval_eval import Groups, load_rows, pending, resume_rows
-from src.evals.testset import EvalQuestion, Language
+from src.evals.testset import (
+    EvalQuestion,
+    ExpectedFilters,
+    Language,
+    jsonl_line,
+    write_jsonl,
+)
 from src.llm import LLMProviderError
 from src.rag_engine.generation.answer import Answer
 from src.rag_engine.retrieval.expand import Passage
+from src.rag_engine.retrieval.graph_facts import COHORT_HEAD, COHORT_TAIL, LAYER1_CORPUS
 from src.rag_engine.retrieval.query import QueryPlan
 from src.rag_engine.retrieval.retriever import RetrievalResult
+from tests.unit.evals.graph_world import U1, W1, world_directory, world_tables
 
 pytestmark = pytest.mark.unit
 
@@ -483,3 +494,164 @@ def test_report_breakdowns_by_type_and_tag(tmp_path: Path) -> None:
     assert "### question_type" in report and "| ranking | 1 |" in report
     assert "### tag" in report and "| graph | 1 |" in report
     assert "; split dev;" in report
+
+
+# Graph questions (B §4.2)
+
+GRAPH_TABLES = world_tables()
+GRAPH_DIRECTORY = world_directory(GRAPH_TABLES)
+
+
+def graph_question(qid: str, template: str, **params: str) -> EvalQuestion:
+    graph = answer_for(GRAPH_TABLES, GRAPH_DIRECTORY, template, params)
+    assert graph is not None
+    return EvalQuestion(
+        id=qid,
+        task_id=f"t-{qid}",
+        source="graph",
+        question_en=f"Graph question {qid}?",
+        question_vi=f"Câu hỏi đồ thị {qid}?",
+        reference_answer="See items.",
+        answerable=True,
+        question_type=TEMPLATES[template].qtype,
+        data_kind="graph",
+        persona="analyst",
+        mention_style="name",
+        evidence_groups=(),
+        expected=ExpectedFilters(),
+        cell={"template": template},
+        graph=graph,
+    )
+
+
+COUNTRY_Q = graph_question(
+    "g1",
+    "companies_in_country",
+    cohort="sector:Utilities",
+    fiscal_year="2024",
+    country="CA",
+)
+
+
+def graph_metrics_of(q: EvalQuestion, text: str) -> dict[str, float | None]:
+    row = {
+        "language": "en",
+        "question": q.question_en,
+        "passages": [{"evidence_groups": []}],
+        "answer": answer(text).model_dump(),
+    }
+    return row_metrics(q, row)
+
+
+def test_graph_row_metrics_per_shape() -> None:
+    found = graph_metrics_of(COUNTRY_Q, "Alpha Power and Gamma Energy [1].")
+    assert found["answer.item_recall"] == pytest.approx(1 / 3)
+    assert found["answer.set_precision"] == 0.5
+    assert found["answer.set_f1"] == pytest.approx(0.4)
+    assert found["answer.exact"] == 0.0
+    assert found["answer.value"] is None and found["answer.order"] is None
+    top = graph_question(
+        "g2",
+        "cohort_top",
+        cohort="sector:Utilities",
+        fiscal_year="2024",
+        metric="revenue",
+        k="3",
+        order="desc",
+    )
+    ranked = graph_metrics_of(top, "Zeta Light, Epsilon Grid, Delta Utilities [1].")
+    assert ranked["answer.order"] == 1.0 and ranked["answer.exact"] == 1.0
+    assert ranked["answer.set_f1"] is None
+    swapped = graph_metrics_of(top, "Epsilon Grid, Zeta Light, Delta Utilities [1].")
+    assert swapped["answer.order"] == 0.0 and swapped["answer.item_recall"] == 1.0
+    auditor = graph_question("g3", "auditor_of", cik=W1, fiscal_year="2024")
+    value = graph_metrics_of(auditor, "Deloitte & Touche LLP [1].")
+    assert value["answer.exact"] == 1.0 and value["answer.set_precision"] is None
+    trend = graph_question(
+        "g4", "metric_trend", cik=U1, metric="revenue", fiscal_year="2025"
+    )
+    series = graph_metrics_of(
+        trend, "Revenue rose: $121.0B (FY2023), $133.1B (FY2024), $146.4B (FY2025) [1]."
+    )
+    assert series["answer.exact"] == 1.0 and series["answer.item_recall"] == 1.0
+    refusal = Answer(text="Not stated.", citations=[], insufficient=True)
+    row = {"language": "en", "passages": [], "answer": refusal.model_dump()}
+    refused = row_metrics(COUNTRY_Q, row)
+    assert refused["answer.false_refusal"] == 1.0
+    assert "answer.exact" not in refused
+
+
+def layer1_passage(rank: int, text: str) -> Passage:
+    return Passage(
+        rank=rank, score=0.0, chunk_ids=(), hit_chunk_ids=("graph",), context="Companies",
+        text=text, tokens=5, corpus=LAYER1_CORPUS, company_name="companies", cik="",
+        form="XBRL", document_type="XBRL graph", fiscal_year=None,
+        fiscal_period=None, filing_date="", section_title="cohort", sec_url="",
+    )  # fmt: skip
+
+
+def test_graph_groups_found_from_coverage(tmp_path: Path) -> None:
+    header = " | ".join([*COHORT_HEAD, "geographies: Canada", *COHORT_TAIL])
+    line = "Alpha Power (APW) | 4911 | Utilities | Canada [Geography] | FY2024 | –"
+    cohort = layer1_passage(2, f"conditions: …\n{header}\n{line}")
+    fakes = Fakes(
+        [retrieved([make_passage(1, "c1"), cohort])],
+        [answer("Alpha Power [2].", [2])],
+    )
+    (row,) = run_rows(fakes, [(COUNTRY_Q, "en")], tmp_path / "a.jsonl", {})
+    assert row["retrieval"]["groups_found"] == [True, False, False]
+    assert [p["evidence_groups"] for p in row["passages"]] == [[], [0]]
+    assert row["metrics"]["answer.citation_evidence"] == 1.0
+    assert retrieval_split(row) == "missed"
+
+
+def test_graph_report_and_compare(tmp_path: Path) -> None:
+    questions = tmp_path / "questions.jsonl"
+    numeric = make_question("q1")
+    write_jsonl(questions, [jsonl_line(numeric), jsonl_line(COUNTRY_Q)])
+    config = CONFIG | {"languages": ["en"]}
+    config["questions"] = {
+        "path": str(questions),
+        "sha256": sha256_file(questions),
+        "count": 2,
+    }
+    texts = ("Alpha Power [1].", "Alpha Power, Beta Electric and Zeta Light [1].")
+    for name, text in zip(("a", "b"), texts, strict=True):
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        (run_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        fakes = Fakes(
+            [retrieved([make_passage(1, "c1")])] * 2,
+            [answer("Cost of revenues was $33,712 million [1]."), answer(text)],
+        )
+        pairs: list[tuple[EvalQuestion, Language]] = [
+            (numeric, "en"),
+            (COUNTRY_Q, "en"),
+        ]
+        collect(
+            fakes.steps(), pairs, {"q1": [frozenset({"c1"})]}, run_dir / "answers.jsonl"
+        )
+        write_outputs(run_dir, config, [numeric, COUNTRY_Q])
+    report = (tmp_path / "b" / "report.md").read_text(encoding="utf-8")
+    assert "| answer.exact | 1.000 (1) | 1.000 (1) |" in report
+    assert "### template" in report and "| companies_in_country | 1 |" in report
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    fakes = Fakes(
+        [retrieved([make_passage(1, "c1")])], [answer("$33,712 million [1].")]
+    )
+    collect(
+        fakes.steps(),
+        [(numeric, "en")],
+        {"q1": [frozenset({"c1"})]},
+        plain / "answers.jsonl",
+    )
+    write_outputs(plain, config, [numeric])
+    text = (plain / "report.md").read_text(encoding="utf-8")
+    assert "answer.exact" not in text and "### template" not in text
+    compared = compare_answers([tmp_path / "a", tmp_path / "b"])
+    assert "| answer.exact | 0.000 (1) | 1.000 (1); Δ +1.000, p 1.000 |" in compared
+    assert "### companies_in_country" in compared and "### aggregation" in compared
+    questions.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="changed since"):
+        compare_answers([tmp_path / "a", tmp_path / "b"])

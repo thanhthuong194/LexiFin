@@ -18,6 +18,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -38,6 +39,23 @@ from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
 from src.data_pipeline.storage.sec_filings.tables import (
     CONTENT_BLOCKS_TABLE,
 )
+from src.evals.graph_data import Directory, GraphTables
+from src.evals.graph_match import (
+    item_named,
+    predicate_named,
+    ranking_holds_graph,
+    states_amount,
+    states_period,
+    wrong_named,
+)
+from src.evals.graph_templates import METRIC_WORDS, TEMPLATES, answer_for
+from src.evals.mentions import (
+    asks_lowest,
+    company_name,
+    in_order,
+    mention_positions,
+    names_company,
+)
 from src.evals.numbers import (
     VALUE_MIN_DIGITS,
     dates,
@@ -57,6 +75,7 @@ from src.evals.testset import (
     EvalTask,
     Evidence,
     ExpectedFilters,
+    GraphAnswer,
     TaskPassage,
     XbrlFact,
     hash_split,
@@ -94,11 +113,6 @@ GROUP_PER_PASSAGE = PAIRED_TYPES | {"calc", "ranking", "temporal_change"}
 OPERAND_TYPES = frozenset({"calc", "ranking", "false_premise"})
 # Operations whose sign the answer must state (a direction word or sign).
 SIGNED_OPERATIONS = frozenset({"growth", "cagr", "difference"})
-# A ranking listed lowest first: the question or answer asks for the lowest.
-LOWEST = re.compile(
-    r"\b(lowest|smallest|least|fewest|bottom)\b|thấp nhất|nhỏ nhất|ít nhất",
-    re.IGNORECASE,
-)
 # Period wording relative to `as_of` (tag `relative_time`).
 RELATIVE_TIME = re.compile(
     r"\b(last|this|past) (fiscal )?(quarter|year)\b|"
@@ -110,35 +124,7 @@ RELATIVE_TIME = re.compile(
     r"\b(một|hai|ba|bốn|năm|\d+) (quý|năm)( tài chính)? trước\b",
     re.IGNORECASE,
 )
-# Company naming: tickers of at least TICKER_MIN letters, distinctive name
-# words of at least NAME_WORD_MIN letters not in GENERIC_NAME_WORDS.
-TICKER_MIN = 2
-NAME_WORD_MIN = 4
-GENERIC_NAME_WORDS = frozenset(
-    {"american", "america", "international", "national", "united", "general",
-     "first", "financial", "energy", "corporation", "company", "industries",
-     "technologies", "technology", "systems", "services", "global", "bank",
-     "bancorp", "bancshares", "foods", "food", "electric", "power", "capital",
-     "communications", "health", "healthcare", "resources", "brands",
-     "partners", "trust", "realty", "properties", "pharmaceuticals",
-     "insurance", "motors", "airlines", "materials", "products", "solutions",
-     "entertainment", "worldwide", "north", "south", "west", "east",
-     "pacific", "southern", "northern", "western", "eastern", "platforms",
-     "group", "holdings", "enterprises", "investment", "investments",
-     "management", "networks", "software", "semiconductor", "devices",
-     "scientific", "medical", "therapeutics", "petroleum", "chemical",
-     "chemicals", "manufacturing", "markets", "stores", "restaurants",
-     "hotels", "resorts", "water", "utilities", "data", "digital", "life",
-     "home", "homes", "auto", "automotive", "mobile", "media", "royal",
-     "standard", "street", "state", "city", "river", "lake", "mountain",
-     "union", "federal", "mutual", "republic", "interactive", "labs",
-     "laboratories", "instruments", "aerospace", "industrial", "logistics",
-     "income", "real", "estate", "equity", "fund", "funds", "news", "cruise",
-     "waste", "light", "gas", "oil"}
-)  # fmt: skip
 _YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
-# SEC conformed names end in a state code: `CORP/TX`, `CO/`, `INC /DE/`.
-_STATE_SUFFIX = re.compile(r"\s*/[A-Za-z]{0,3}/?\s*$")
 # A reference (or answer) refusing a false premise says so.
 PREMISE_DENIAL = re.compile(
     r"\b(not|no|never|rather|instead|actually|contrary|incorrect|false|wrong|"
@@ -263,10 +249,15 @@ def check_testset(
             result.skipped[task.question_type] += 1
             continue
         found = _Found()
-        groups = evidence(task, draft, blocks, chunks, found)
-        wording(task, draft, found)
-        answer_facts(task, draft, found)
-        computed_answer(task, draft, found)
+        groups: tuple[tuple[Evidence, ...], ...] = ()
+        if task.graph is not None:
+            wording(task, draft, found)
+            graph_answer(task, draft, found)
+        else:
+            groups = evidence(task, draft, blocks, chunks, found)
+            wording(task, draft, found)
+            answer_facts(task, draft, found)
+            computed_answer(task, draft, found)
         relative_wording(task, draft, found)
         result.errors += [Issue(task.task_id, c, m) for c, m in found.errors]
         result.warnings += [Issue(task.task_id, c, m) for c, m in found.warnings]
@@ -828,8 +819,11 @@ def _written_years(text: str) -> tuple[int, ...]:
 
 
 def _no_period_needed(task: EvalTask) -> bool:
-    """Unanswerable by company or topic: the question needs no period."""
+    """Unanswerable by company or topic, or a graph task without a fiscal
+    year or quarter (latest auditor, exchanges): the question needs no period."""
 
+    if task.graph is not None:
+        return not {"fiscal_year", "quarter"} & task.graph.params.keys()
     return task.unanswerable_reason in ("company_outside_corpus", "topic_absent")
 
 
@@ -869,46 +863,6 @@ def _has_ticker(text: str, ticker: str) -> bool:
     return re.search(pattern, text) is not None
 
 
-def company_name(name: str) -> str:
-    """`normalize_name` after an SEC state suffix: `VALERO ENERGY CORP/TX`
-    -> `valero energy`, `WALT DISNEY CO/` -> `walt disney`."""
-
-    return normalize_name(_STATE_SUFFIX.sub("", name))
-
-
-# Final words of a name that only say where (T-MOBILE US, INC.).
-COUNTRY_WORDS = frozenset(("us", "usa"))
-
-
-def name_phrases(company: CompanyRef) -> list[str]:
-    """Phrases naming the company: each name, alias and former name
-    (`company_name`), without a final country word (`t mobile` for T-MOBILE
-    US), and each distinctive word of them (4+ letters, not in
-    GENERIC_NAME_WORDS): `hormel` for HORMEL FOODS, `disney` for WALT DISNEY."""
-
-    phrases: list[str] = []
-    for name in (company.name, *company.aliases, *company.former_names):
-        if phrase := company_name(name):
-            phrases.append(phrase)
-            head, _, last = phrase.rpartition(" ")
-            if head and last in COUNTRY_WORDS:
-                phrases.append(head)
-            phrases += [
-                w
-                for w in phrase.split()
-                if len(w) >= NAME_WORD_MIN
-                and w not in GENERIC_NAME_WORDS
-                and not w.isdigit()
-            ]
-    return list(dict.fromkeys(phrases))
-
-
-def names_company(text: str, company: CompanyRef) -> bool:
-    """Named by a ticker of 2+ letters, a name phrase (`name_phrases`)."""
-
-    return bool(mention_positions(text, company))
-
-
 def uses_style(text: str, company: CompanyRef, style: str) -> bool:
     """The question names the company as `mention_style` says; a style the
     company has no value for (no ticker, alias) is not checked."""
@@ -922,94 +876,6 @@ def uses_style(text: str, company: CompanyRef, style: str) -> bool:
     return True
 
 
-def _fold(text: str) -> str:
-    """`text` lowercased and ASCII-folded char by char (same length)."""
-
-    return "".join(
-        (unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode() or " ")[:1]
-        for c in text.lower()
-    )
-
-
-def mention_positions(text: str, company: CompanyRef) -> list[int]:
-    """Offsets in `text` where it names the company (as `names_company`)."""
-
-    folded = _fold(text)
-    found: list[int] = []
-    for phrase in name_phrases(company):
-        joined = r"[^a-z0-9]*".join(map(_name_word, phrase.split()))
-        pattern = rf"(?<![a-z0-9]){joined}(?![a-z0-9])"
-        found += [m.start() for m in re.finditer(pattern, folded)]
-    for ticker in company.tickers:
-        if len(ticker) >= TICKER_MIN:
-            pattern = rf"(?<![A-Za-z0-9]){re.escape(ticker)}(?![A-Za-z0-9])"
-            found += [m.start() for m in re.finditer(pattern, text)]
-    return sorted(set(found))
-
-
-def _name_word(word: str) -> str:
-    """Regex of a name word: `and` also as `&` (AT&T), a final `s` also
-    after an apostrophe (Lowe's for `lowes`)."""
-
-    if word == "and":
-        return "(?:and|&)"
-    if len(word) > 2 and word.endswith("s"):
-        return re.escape(word[:-1]) + "[' ]?s"
-    return re.escape(word)
-
-
-def _company_position(
-    text: str, company: CompanyRef, fact: XbrlFact | None
-) -> int | None:
-    """Where `text` places the company: its mention nearest the first
-    statement of its value (`fact`), else its last mention."""
-
-    mentions = mention_positions(text, company)
-    if not mentions:
-        return None
-    tokens = (
-        []
-        if fact is None
-        else value_tokens(text, fact.value, fact.decimals, any_sign=True)
-    )
-    value = next(
-        (m.start() for t in tokens if (m := whole_number(t).search(text))), None
-    )
-    if value is None:
-        return mentions[-1]
-    return min(mentions, key=lambda m: abs(m - value))
-
-
-def asks_lowest(*texts: str) -> bool:
-    """A question or answer about the lowest (en/vi): a ranking may then
-    list companies lowest first."""
-
-    return any(LOWEST.search(t) for t in texts)
-
-
-def in_order(
-    text: str,
-    companies: Sequence[CompanyRef],
-    facts: Sequence[XbrlFact | None] = (),
-    *,
-    reverse: bool = False,
-) -> bool:
-    """`text` names every company in this order (each placed by its mention
-    nearest its value, `facts` parallel to `companies`), or in the reverse
-    order when `reverse` (the question asks for the lowest)."""
-
-    values = [*facts, *[None] * len(companies)][: len(companies)]
-    found = [
-        _company_position(text, c, f) for c, f in zip(companies, values, strict=True)
-    ]
-    positions = [p for p in found if p is not None]
-    if len(set(positions)) < len(found):
-        return False
-    return positions == sorted(positions) or (
-        reverse and positions == sorted(positions, reverse=True)
-    )
-
-
 def ranking_holds(
     computed: Computed, companies: Sequence[CompanyRef], text: str, *asked: str
 ) -> bool:
@@ -1020,8 +886,12 @@ def ranking_holds(
     ranked = ranked_companies(computed, companies)
     if len(ranked) != len(computed.order):
         return False
-    facts = computed.operands if len(computed.operands) == len(ranked) else ()
-    return in_order(text, ranked, facts, reverse=asks_lowest(text, *asked))
+    values = (
+        [(o.value, o.decimals) for o in computed.operands]
+        if len(computed.operands) == len(ranked)
+        else []
+    )
+    return in_order(text, ranked, values, reverse=asks_lowest(text, *asked))
 
 
 def ranked_companies(
@@ -1160,6 +1030,162 @@ def relative_wording(task: EvalTask, draft: DraftQuestion, found: _Found) -> Non
             found.warnings.append(("relative_time", f"{language}: {state}"))
 
 
+# Graph answers (Appendix B §3.2)
+
+# Number words a top-k question may use (en, vi).
+K_WORDS = {3: ("three", "ba"), 4: ("four", "bốn"), 5: ("five", "năm")}
+# Templates whose question must not name an answer company.
+_HIDDEN_ANSWER_TEMPLATES = frozenset({"cohort_top"})
+_SCOPE_WORD_MIN = 4
+
+
+def graph_answer(task: EvalTask, draft: DraftQuestion, found: _Found) -> None:
+    """Check a graph draft's reference and questions against `task.graph`."""
+
+    graph = task.graph
+    if graph is None:
+        return
+    reference = draft.reference_answer
+    asked = (draft.question_en, draft.question_vi)
+    anchors = {c.cik for c in task.companies}
+    if draft.evidence_quotes:
+        found.errors.append(("graph_quotes_unexpected", "graph drafts quote nothing"))
+    for item in graph.items:
+        if not item_named(reference, item):
+            found.errors.append(("graph_item_missing", f"{item.kind} {item.label}"))
+    if wrong := wrong_named(reference, graph, anchors):
+        found.errors.append(("graph_wrong_named", "; ".join(wrong)))
+    if graph.shape == "ranking" and not ranking_holds_graph(
+        reference, graph, *asked, anchors=anchors
+    ):
+        order = ", ".join(i.label for i in graph.answers)
+        found.errors.append(("ranking_order", f"expected order {order}"))
+    if graph.shape == "series":
+        _series_checks(reference, graph, found)
+    _question_checks(task, graph, draft, found)
+    unknown = _unknown_numbers(reference, graph)
+    if unknown:
+        found.warnings.append(("answer_number_unknown", "; ".join(unknown)))
+
+
+def _series_checks(reference: str, graph: GraphAnswer, found: _Found) -> None:
+    for item in graph.answers:
+        value, period = item.value or "", item.period or ""
+        if not (states_amount(reference, value) and states_period(reference, period)):
+            found.errors.append(("series_values", f"{period} {value}"))
+    if graph.change is not None and not states_direction(reference, graph.change):
+        found.errors.append(("series_direction", f"change {graph.change}"))
+
+
+def _question_checks(
+    task: EvalTask, graph: GraphAnswer, draft: DraftQuestion, found: _Found
+) -> None:
+    texts = {"en": draft.question_en, "vi": draft.question_vi}
+    template = TEMPLATES.get(graph.template)
+    hides_answer = (
+        task.question_type == "aggregation"
+        or graph.template in _HIDDEN_ANSWER_TEMPLATES
+        or (
+            template is not None
+            and template.qtype == "multi_hop"
+            and graph.shape == "set"
+        )
+    )
+    for language, text in texts.items():
+        if hides_answer:
+            leaked = [
+                i.label
+                for i in graph.answers
+                if i.company is not None and names_company(text, i.company)
+            ]
+            if leaked:
+                message = f"{language}: {'; '.join(leaked)}"
+                found.errors.append(("graph_answer_in_question", message))
+        year = graph.params.get("fiscal_year")
+        if year and not (
+            re.search(rf"(?<!\d){year}(?!\d)", text) or RELATIVE_TIME.search(text)
+        ):
+            found.errors.append(("graph_period_missing", f"{language}: {year}"))
+        k = graph.params.get("k")
+        if k and not _states_k(text, int(k)):
+            found.warnings.append(("graph_k_missing", f"{language}: k {k}"))
+        if not predicate_named(text, graph, answer=language == "vi") or (
+            language == "en" and not _names_metric(text, graph)
+        ):
+            found.warnings.append(("graph_predicate_missing", language))
+    label = graph.cohort_label or ""
+    scope = [w for w in words(label) if len(w) >= _SCOPE_WORD_MIN]
+    question = set(words(draft.question_en))
+    if scope and not question & set(scope):
+        found.warnings.append(("graph_scope_missing", label))
+
+
+def _states_k(text: str, k: int) -> bool:
+    if re.search(rf"(?<!\d){k}(?!\d)", text):
+        return True
+    return any(w in words(text) for w in K_WORDS.get(k, ()))
+
+
+def _names_metric(text: str, graph: GraphAnswer) -> bool:
+    metric = graph.params.get("metric")
+    if metric is None:
+        return True
+    phrase = METRIC_WORDS.get(metric, metric.replace("_", " "))
+    return phrase.casefold() in text.casefold()
+
+
+def _unknown_numbers(reference: str, graph: GraphAnswer) -> list[str]:
+    """Reference numbers that are no item value, item year, change, item
+    code or k, nor derived from two of those values."""
+
+    known: set[Decimal] = set()
+    for item in graph.items:
+        for text in (item.value, item.period, item.label):
+            known.update(_decimals(text))
+    known.update(_decimals(graph.change))
+    known.update(_decimals(graph.params.get("k")))
+    stated = [n for n in numbers(without_dates(reference)) if n.checked]
+    return [
+        n.written
+        for n in stated
+        if not states(n.written, known) and not derived(n.written, known)
+    ]
+
+
+def _decimals(text: str | None) -> set[Decimal]:
+    found: set[Decimal] = set()
+    for token in re.findall(r"-?\d+(?:\.\d+)?", (text or "").replace(",", "")):
+        found.add(abs(Decimal(token)))
+    return found
+
+
+def verify_graph(
+    tasks: Iterable[EvalTask], tables: GraphTables, directory: Directory
+) -> list[Issue]:
+    """`graph_answer_stale` when a graph task's answer, recomputed from its
+    template and params on the current layer 1, is gone or differs (items:
+    label, value, order, CIK; excluded)."""
+
+    issues: list[Issue] = []
+    for task in tasks:
+        graph = task.graph
+        if graph is None:
+            continue
+        fresh = answer_for(tables, directory, graph.template, graph.params)
+        if fresh is None:
+            issues.append(Issue(task.task_id, "graph_answer_stale", "no answer now"))
+        elif _signature(fresh) != _signature(graph):
+            issues.append(Issue(task.task_id, "graph_answer_stale", "answer changed"))
+    return issues
+
+
+def _signature(graph: GraphAnswer) -> tuple[object, ...]:
+    items = tuple(
+        (i.label, i.value, i.company.cik if i.company else None) for i in graph.items
+    )
+    return items, tuple(sorted(graph.excluded))
+
+
 # Questions and report
 
 
@@ -1195,6 +1221,8 @@ def build_question(
         tags=task.tags,
         hard_negative_chunks=task.hard_negative_chunks,
         split=task.split,
+        source="graph" if task.graph is not None else "passage",
+        graph=task.graph,
     )
 
 

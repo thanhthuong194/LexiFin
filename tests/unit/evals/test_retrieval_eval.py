@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_SPEC
+from src.evals.graph_templates import TEMPLATES, answer_for
 from src.evals.retrieval_eval import (
     Groups,
     Probe,
@@ -29,10 +31,12 @@ from src.evals.retrieval_eval import (
 from src.evals.testset import EvalQuestion, ExpectedFilters, Language
 from src.llm import LLMProviderError
 from src.rag_engine.retrieval.expand import Passage
+from src.rag_engine.retrieval.graph_facts import COHORT_HEAD, COHORT_TAIL, LAYER1_CORPUS
 from src.rag_engine.retrieval.query import QueryPlan
 from src.rag_engine.retrieval.retriever import RetrievalResult, SearchUsed
 from src.rag_engine.retrieval.search import SearchFilter
 from tests.native_rag_support import gold_chunks, write_chunks
+from tests.unit.evals.graph_world import U1, world_directory, world_tables
 
 pytestmark = pytest.mark.unit
 
@@ -463,3 +467,120 @@ def _fact() -> dict[str, Any]:
         "cell_id": None,
         "block_ids": ["b0"],
     }
+
+
+# Graph questions (B §4.3)
+
+GRAPH_TABLES = world_tables()
+GRAPH_DIRECTORY = world_directory(GRAPH_TABLES)
+
+
+def graph_question(
+    qid: str, template: str, ciks: tuple[str, ...] = (), **params: str
+) -> EvalQuestion:
+    graph = answer_for(GRAPH_TABLES, GRAPH_DIRECTORY, template, params)
+    assert graph is not None
+    return EvalQuestion(
+        id=qid,
+        task_id=f"t-{qid}",
+        source="graph",
+        question_en=f"Graph question {qid}?",
+        question_vi=f"Câu hỏi đồ thị {qid}?",
+        reference_answer="Alpha Power, Beta Electric and Zeta Light.",
+        answerable=True,
+        question_type=TEMPLATES[template].qtype,
+        data_kind="graph",
+        persona="analyst",
+        mention_style="name",
+        evidence_groups=(),
+        expected=ExpectedFilters(ciks=ciks),
+        cell={"template": template},
+        graph=graph,
+    )
+
+
+def graph_passage(text: str) -> Passage:
+    return Passage(
+        1, 0.0, (), (), "Companies", text, 10, LAYER1_CORPUS, "companies", "",
+        "XBRL", "XBRL graph", None, None, "", "cohort", "",
+    )  # fmt: skip
+
+
+COUNTRY = graph_question(
+    "g1",
+    "companies_in_country",
+    cohort="sector:Utilities",
+    fiscal_year="2024",
+    country="CA",
+)
+
+
+def test_graph_questions_out_of_qrels_with_item_coverage(tmp_path: Path) -> None:
+    write_chunks(tmp_path / "gold", gold_chunks())
+    relevance, original, _ = evidence_chunks(
+        tmp_path / "gold", [COUNTRY, question("q1")]
+    )
+    assert "g1" not in relevance and "g1" not in original
+    header = " | ".join([*COHORT_HEAD, "geographies: Canada", *COHORT_TAIL])
+    line = "Alpha Power (APW) | 4911 | Utilities | Canada [Geography] | FY2024 | –"
+    covered = graph_passage(f"conditions: …\n{header}\n{line}")
+    relevance = {"q1": [frozenset({"c1"})]}
+    rows = run_rows(
+        [
+            (COUNTRY, "en", result([("c1", [], 0, True)], passages=[covered], ciks=())),
+            (COUNTRY, "vi", result([], passages=[], ciks=())),
+            (question("q1"), "en", result([("c1", [], 0, True)])),
+        ],
+        relevance,
+        tmp_path / "results.jsonl",
+    )
+    assert rows[0]["passages"][0]["corpus"] == LAYER1_CORPUS
+    assert rows[0]["passages"][0]["cik"] == ""
+    assert (
+        rows[0]["plan"]["company_facts"] == []
+        and rows[0]["plan"]["rank_order"] == "none"
+    )
+    scoring = score([COUNTRY, question("q1")], rows, relevance)
+    first, empty, text = (s.metrics for s in scoring.scored)
+    assert first["context.answer_items"] == pytest.approx(1 / 3)
+    assert first["context.all_items"] == 0.0
+    assert first["query.company"] is None  # a cohort, no named company
+    assert "context.recall" not in first and "post.hit_rate@8" not in first
+    assert "query.filter_admits_evidence" not in first
+    assert empty["context.answer_items"] == 0.0
+    assert set(scoring.qrels.to_dict()) == {"q1"}
+    assert all("g1" not in run.to_dict() for run in scoring.runs.values())
+    assert text["post.hit_rate@8"] == 1.0
+    assert [(s.question.id, s.row["language"]) for s in failures(scoring)] == [
+        ("g1", "vi")
+    ]
+    config = CONFIG | {"languages": ["en", "vi"]}
+    write_outputs(tmp_path, config, [COUNTRY, question("q1")], relevance)
+    report = (tmp_path / "report.md").read_text(encoding="utf-8")
+    assert "| context.answer_items |" in report
+    assert "### template" in report and "| companies_in_country | 1 |" in report
+    assert "  - items not covered: Alpha Power; Beta Electric; Zeta Light" in report
+
+
+def test_graph_query_metric_and_named_company(tmp_path: Path) -> None:
+    trend = graph_question(
+        "g2", "metric_trend", (U1,), cik=U1, metric="revenue", fiscal_year="2025"
+    )
+    plain = result([], ciks=(U1,))
+    res = replace(plain, plan=replace(plain.plan, metrics=("revenue",)))
+    rows = run_rows([(trend, "en", res)], {}, tmp_path / "r.jsonl")
+    (scored,) = score([trend], rows, {}).scored
+    assert scored.metrics["query.company"] == 1.0
+    assert scored.metrics["query.metric"] == 1.0
+    assert scored.metrics["context.answer_items"] == 0.0
+    for name in ("a", "b"):
+        run_dir = tmp_path / name
+        run_dir.mkdir()
+        (run_dir / "results.jsonl").write_text(
+            (tmp_path / "r.jsonl").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        (run_dir / "config.json").write_text(json.dumps(CONFIG), encoding="utf-8")
+        write_outputs(run_dir, CONFIG, [trend], {})
+    assert not (tmp_path / "a" / "qrels.json").exists()
+    compared = compare_runs([tmp_path / "a", tmp_path / "b"])
+    assert "No question has evidence chunks." in compared

@@ -4,7 +4,9 @@ Reads `<set-dir>/tasks.jsonl` and `<set-dir>/drafts/*.jsonl`, maps evidence
 quotes to Silver blocks and checks them against current Gold chunks, writes
 `questions.jsonl` (only without errors) and `check_report.md`.
 `--assign-splits` (v2+) puts each question in `dev` or `test`, stratified by
-question type and seeded by `set.json`.
+question type and seeded by `set.json`. Graph tasks (v2graph) are rechecked
+against the current layer-1 Gold (`graph_answer_stale`), which needs
+`--bronze-dir` for the universe snapshot.
 Exit 0 = written (warnings allowed), 1 = errors, 2 = bad arguments.
 """
 
@@ -22,6 +24,7 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 from pydantic import ValidationError
 
 from src.evals.checks import (
+    Issue,
     assign_splits,
     check_testset,
     load_blocks,
@@ -32,8 +35,10 @@ from src.evals.checks import (
     prune_hard_negatives,
     read_blocks,
     render_report,
+    verify_graph,
     widen_evidence,
 )
+from src.evals.graph_data import company_directory, read_graph_tables
 from src.evals.testset import (
     EvalTask,
     SetManifest,
@@ -50,6 +55,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--data-dir", type=Path, required=True, help="Silver root")
     parser.add_argument("--gold-dir", type=Path, help="Gold root (default: --data-dir)")
+    parser.add_argument(
+        "--bronze-dir",
+        type=Path,
+        help="Bronze sec_filings dir for the universe snapshot (graph tasks); "
+        "default: <data-dir>/bronze/sec_filings",
+    )
     parser.add_argument("--set-id", help="Default: set.json, else the set dir name")
     parser.add_argument(
         "--tasks",
@@ -66,6 +77,18 @@ def parse_args() -> argparse.Namespace:
         help="Split questions 40/60 dev/test per type (seed of set.json); v2+",
     )
     return parser.parse_args()
+
+
+def graph_errors(
+    args: argparse.Namespace, gold_dir: Path, tasks: list[EvalTask]
+) -> list[Issue]:
+    """`verify_graph` against the current layer-1 Gold; none without graph tasks."""
+
+    if all(t.graph is None for t in tasks):
+        return []
+    bronze_dir: Path = args.bronze_dir or args.data_dir / "bronze" / "sec_filings"
+    tables = read_graph_tables(gold_dir)
+    return verify_graph(tasks, tables, company_directory(tables, bronze_dir))
 
 
 def main() -> int:
@@ -113,7 +136,7 @@ def main() -> int:
     negatives = {c for q in result.questions for c in q.hard_negative_chunks}
     if negatives:  # v2: chunks showing the evidence are not distractors
         prune_hard_negatives(result, load_chunk_texts(gold_dir, negatives))
-    result.errors[:0] = draft_errors
+    result.errors[:0] = draft_errors + graph_errors(args, gold_dir, tasks)
     if args.assign_splits and manifest is not None:
         result.questions = assign_splits(result.questions, manifest.seed)
 

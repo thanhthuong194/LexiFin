@@ -12,6 +12,7 @@ from src.llm.structured import strict_json_schema
 from src.rag_engine.retrieval.companies import CompanyIndex, normalize_name
 from src.rag_engine.retrieval.corpora import CORPORA, SEC_FILINGS_PROFILE
 from src.rag_engine.retrieval.dedup import dedupe
+from src.rag_engine.retrieval.graph_facts import MAX_ROWS, CohortFilter, FactAsk
 from src.rag_engine.retrieval.query import (
     QueryAnalysis,
     analysis_model,
@@ -1200,3 +1201,158 @@ def test_relations_asked_only_with_a_graph() -> None:
     prompts = [(options.system if options else "") or "" for _, options in chat.calls]
     assert prompts[0] == prompts[2] and "- relations:" not in prompts[0]
     assert "- suppliers_of:" in prompts[1] and "Codes: ops.supply" in prompts[1]
+
+
+def _layer1_analysis(**overrides: Any) -> QueryAnalysis:
+    values: dict[str, Any] = {
+        "metrics": [],
+        "company_facts": [],
+        "cohort": [],
+        "rank_order": "none",
+        "rank_basis": "company_total",
+        "rank_limit": 0,
+    }
+    return analysis_model(("en",), layer1=True).model_validate(
+        _analysis().model_dump() | values | overrides
+    )
+
+
+def test_checked_plan_keeps_known_layer1_asks_only() -> None:
+    analysis = _layer1_analysis(
+        metrics=["revenue"],
+        company_facts=[
+            {"kind": "auditors", "names": []},
+            {"kind": "events_8k", "names": ["Item 5.2", "5.02(c)", "9.99"]},
+            {"kind": "segments", "names": ["Services", " services ", ""]},
+            {
+                "kind": "segments",
+                "names": ["iPhone", "Mac", "iPad", "Wearables", "Home"],
+            },
+            {"kind": "sector", "names": ["Energy"]},
+            {"kind": "friends", "names": []},
+        ],
+        cohort=[
+            {"kind": "industry", "names": ["3674", "semis"], "like_company": None},
+            {"kind": "sector", "names": ["IT", "Space"], "like_company": None},
+            {"kind": "auditors", "names": [], "like_company": " Apple Inc. "},
+            {"kind": "geographies", "names": [], "like_company": ""},
+            {"kind": "geographies", "names": ["China"], "like_company": None},
+            {"kind": "profile", "names": ["x"], "like_company": None},
+        ],
+        rank_order="highest",
+        rank_basis="member_value",
+        rank_limit=500,
+    )
+    plan = checked_plan("Which chip makers audited like Apple...", analysis, CORPORA)
+    assert plan.company_facts == (
+        FactAsk("auditors"),
+        FactAsk("events_8k", ("5.02",)),
+        FactAsk("segments", ("Services", "iPhone", "Mac", "iPad", "Wearables")),
+    )
+    assert plan.cohort == (
+        CohortFilter("industry", ("3674",)),
+        CohortFilter("sector", ("Information Technology",)),
+        CohortFilter("auditors", (), "Apple Inc."),
+    )
+    assert (plan.rank_order, plan.rank_basis, plan.rank_limit) == (
+        "highest",
+        "company_total",  # the geography filter was cut (4th condition)
+        MAX_ROWS,
+    )
+    for note in (
+        "unknown company_facts kinds dropped: ['friends', 'sector']",
+        "unknown cohort kinds dropped: ['profile']",
+        "unknown 8-K items dropped: ['9.99']",
+        "unreadable SIC codes dropped: ['semis']",
+        "unknown sectors dropped: ['Space']",
+        "cohort geographies without names or like_company dropped",
+        "cohort cut to 3 conditions",
+    ):
+        assert note in plan.notes
+    assert "segments names cut to 5: ['Home']" in plan.notes
+    assert any(n.startswith("member_value rank needs") for n in plan.notes)
+
+    no_metric = checked_plan(
+        "Top 5 banks", _layer1_analysis(rank_order="lowest", rank_limit=5), CORPORA
+    )
+    assert (no_metric.rank_order, no_metric.rank_limit) == ("none", 0)
+    assert "rank needs a metric: dropped" in no_metric.notes
+    member = checked_plan(
+        "Most revenue from China",
+        _layer1_analysis(
+            metrics=["revenue"],
+            cohort=[{"kind": "geographies", "names": ["China"], "like_company": None}],
+            rank_order="highest",
+            rank_basis="member_value",
+            rank_limit=-3,
+        ),
+        CORPORA,
+    )
+    assert (member.rank_basis, member.rank_limit) == ("member_value", 0)
+    plain = checked_plan("q", _analysis(), CORPORA)
+    assert (plain.company_facts, plain.cohort, plain.rank_order) == ((), (), "none")
+
+
+def test_layer1_asks_only_with_flag() -> None:
+    off = strict_json_schema(analysis_model(("en",)))
+    assert off == strict_json_schema(analysis_model(("en",), layer1=False))
+    metrics_only = strict_json_schema(analysis_model(("en",), metrics=True))
+    on = strict_json_schema(analysis_model(("en",), layer1=True))
+    layer1_fields = {
+        "company_facts",
+        "cohort",
+        "rank_order",
+        "rank_basis",
+        "rank_limit",
+    }
+    assert not layer1_fields & set(off["properties"])
+    assert not layer1_fields & set(metrics_only["properties"])
+    assert {*layer1_fields, "metrics"} <= set(on["required"])
+    chat = FakeChat([reply(_analysis().model_dump_json())] * 2)
+    chat.replies.append(reply(_layer1_analysis().model_dump_json()))
+    analyze_query("q", CORPORA, chat, TODAY, metrics=True)
+    analyze_query("q", CORPORA, chat, TODAY, metrics=True, layer1=False)
+    analyze_query("q", CORPORA, chat, TODAY, layer1=True)
+    prompts = [(options.system if options else "") or "" for _, options in chat.calls]
+    assert prompts[0] == prompts[1]
+    assert "- company_facts:" not in prompts[0] and "5.02:" not in prompts[0]
+    assert "a segment, product or region figure). Ids:" in prompts[0]
+    assert "- company_facts:" in prompts[2] and "  - 5.02: Departure" in prompts[2]
+    assert "(Japan revenue -> revenue). Ids:" in prompts[2]
+    assert "  - auditors: Auditor named" in prompts[2]
+    assert "  - sector:" not in prompts[2] and "Health Care" in prompts[2]
+
+
+@pytest.mark.parametrize(
+    ("question", "facts"),
+    [
+        ("Who audits Apple?", (FactAsk("auditors"),)),
+        ("kiểm toán của Apple là ai?", (FactAsk("auditors"),)),
+        ("Apple foreign exchange losses in 2024", ()),
+        ("Apple filings with the Securities and Exchange Commission", ()),
+        ("Which exchanges list Apple?", (FactAsk("exchanges"),)),
+        ("Apple revenue by segment and region", (FactAsk("segments"), FactAsk("geographies"))),
+        ("Apple 8-K Item 5.02 filings", (FactAsk("events_8k", ("5.02",)),)),
+        ("Apple 10-K Item 1.01 risk", ()),
+    ],
+)  # fmt: skip
+def test_rule_plan_layer1_keywords(question: str, facts: tuple[FactAsk, ...]) -> None:
+    plan = rule_plan(question, CORPORA, layer1=True)
+    assert plan.company_facts == facts
+    assert plan.cohort == () and plan.rank_order == "none"
+    assert "rules: no layer-1 cohort or ranking" in plan.notes
+    plain = rule_plan(question, CORPORA)
+    assert plain.company_facts == () and plain.notes == ()
+
+
+def test_analyze_query_passes_layer1_to_both_fallbacks() -> None:
+    no_model = analyze_query("Who audits Apple?", CORPORA, None, TODAY, layer1=True)
+    assert no_model.company_facts == (FactAsk("auditors"),)
+    broken = analyze_query(
+        "Who audits Apple?",
+        CORPORA,
+        FakeChat([reply("not json")]),
+        TODAY,
+        layer1=True,
+    )
+    assert broken.source == "rules" and broken.company_facts == (FactAsk("auditors"),)

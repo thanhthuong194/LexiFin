@@ -40,9 +40,9 @@ QuestionType = Literal[
     "aggregation",  # which of N companies say something about a topic
     "false_premise",  # the question assumes what the filing contradicts
 ]
-DataKind = Literal["text", "table", "xbrl", "none"]
+DataKind = Literal["text", "table", "xbrl", "none", "graph"]
 MentionStyle = Literal["name", "ticker", "nickname", "former_name"]
-Source = Literal["passage", "topic"]
+Source = Literal["passage", "topic", "graph"]
 UnanswerableReason = Literal[
     "company_outside_corpus", "period_not_covered", "topic_absent"
 ]
@@ -50,6 +50,29 @@ Language = Literal["en", "vi"]
 LANGUAGES: tuple[Language, ...] = ("en", "vi")
 Split = Literal["dev", "test"]
 Operation = Literal["growth", "margin", "share", "cagr", "difference", "ranking"]
+# Gold `graph_rag.*` layer-1 tables a graph answer rests on.
+GraphTableName = Literal[
+    "companies",
+    "members",
+    "company_members",
+    "metric_values",
+    "filing_events",
+    "co_registrants",
+]
+GraphShape = Literal["value", "set", "ranking", "series"]
+ItemKind = Literal[
+    "company",  # an answer company (sets, rankings, filter_then_rank)
+    "member",  # segment / product / geography of one company
+    "auditor",
+    "exchange",
+    "item_code",  # 8-K item, e.g. 5.02
+    "amount",  # a metric value
+    "period",  # a fiscal label (first/last seen, change year)
+]
+# Question types graph tasks reuse (`data_kind="graph"`).
+GRAPH_QUESTION_TYPES = frozenset(
+    {"relation", "aggregation", "ranking", "multi_hop", "temporal_change"}
+)
 _SPACES = re.compile(r"[\s|]+")
 
 
@@ -173,6 +196,97 @@ class Computed(_Model):
         return self
 
 
+class GraphRow(_Model):
+    """One Gold layer-1 row an answer rests on."""
+
+    table: GraphTableName
+    key: dict[str, str]  # the table's key columns as strings; a null member_id is ""
+    # Columns the writer sees: display_name, value, unit, fiscal labels,
+    # period_end, filing_date, concept...
+    shown: dict[str, str] = Field(default_factory=dict)
+
+
+class AnswerItem(_Model):
+    kind: ItemKind
+    # How the reference writes it ("Ernst & Young LLP", "Japan", "Item 5.02").
+    label: str
+    # Other accepted spellings: tickers, aliases, short auditor names ("EY"),
+    # DEI codes ("NASDAQ"), cleaned or camel-split member names, the 8-K key phrase.
+    names: tuple[str, ...] = ()
+    company: CompanyRef | None = None  # the company (kind company) or the owner
+    # amount: plain decimal; period: `FY2023`; item_code: `5.02`.
+    value: str | None = None
+    unit: str | None = None  # USD, USD/shares, shares
+    # Fiscal label (`FY2024`, `FY2024 Q1`) or calendar quarter `2024-Q1`.
+    period: str | None = None
+    hop: bool = False  # intermediate of a two-hop chain, not an answer
+    # Indexes into GraphAnswer.rows; empty for distractors.
+    rows: tuple[int, ...] = ()
+
+
+class GraphAnswer(_Model):
+    """An answer code computes from layer 1: writers word it, never change it."""
+
+    template: str  # key of graph_templates.TEMPLATES
+    # Everything needed to recompute (cik, metric, fiscal_year, cohort...),
+    # plus derived `predicate` (R9) and `split_adjusted`.
+    params: dict[str, str]
+    shape: GraphShape
+    items: tuple[AnswerItem, ...] = Field(min_length=1)  # ranking/series: in order
+    order: Literal["desc", "asc"] | None = None  # ranking only
+    change: str | None = None  # series: growth % first -> last, plain decimal
+    cohort_label: str | None = None
+    # Companies the question ranges over, answers included; anchors and
+    # excluded companies left out. Empty for single-company templates.
+    cohort: tuple[CompanyRef, ...] = ()
+    # Wrong answers worth catching that are not cohort companies (other
+    # members or auditors of the company); they carry no rows.
+    distractors: tuple[AnswerItem, ...] = ()
+    # CIKs / member IDs ambiguous for this question: naming them is neither
+    # right nor wrong.
+    excluded: tuple[str, ...] = ()
+    rows: tuple[GraphRow, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _shape(self) -> GraphAnswer:
+        answers = self.answers
+        if not answers:
+            raise ValueError("a graph answer needs a non-hop item")
+        if (self.shape == "ranking") != (self.order is not None):
+            raise ValueError("ranking, and only ranking, has an order")
+        if (self.shape == "series") != (self.change is not None):
+            raise ValueError("series, and only series, has a change")
+        if self.shape == "value" and len(answers) != 1:
+            raise ValueError("a value answer has exactly one non-hop item")
+        if self.shape == "ranking" and (
+            len(answers) < 2
+            or any(i.kind != "company" or i.value is None for i in answers)
+        ):
+            raise ValueError("a ranking needs >= 2 company items with values")
+        if self.shape == "series" and (
+            len(answers) < 2
+            or any(i.value is None or i.period is None for i in answers)
+        ):
+            raise ValueError("a series needs >= 2 items with value and period")
+        self._check_rows()
+        return self
+
+    def _check_rows(self) -> None:
+        for item in self.items:
+            if not item.rows or any(i >= len(self.rows) for i in item.rows):
+                raise ValueError(f"item {item.label!r} needs rows within `rows`")
+            if item.kind == "period" and self.rows[item.rows[0]].table != "members":
+                raise ValueError("a period item's first row is its member's row")
+        if any(item.rows for item in self.distractors):
+            raise ValueError("distractors carry no rows")
+
+    @property
+    def answers(self) -> tuple[AnswerItem, ...]:
+        """Non-hop items."""
+
+        return tuple(item for item in self.items if not item.hop)
+
+
 class EvalTask(_Model):
     """What a writer gets: a coverage cell and the passages to ask about."""
 
@@ -197,19 +311,33 @@ class EvalTask(_Model):
     hard_negative_chunks: tuple[str, ...] = ()
     # Fixed split (tasks added to grow `dev` only); None: by hash.
     split: Split | None = None
+    graph: GraphAnswer | None = None  # graph tasks: the answer from layer 1
 
     @model_validator(mode="after")
     def _consistent(self) -> EvalTask:
         unanswerable = self.question_type == "unanswerable"
         if unanswerable != (self.unanswerable_reason is not None):
             raise ValueError("unanswerable tasks need a reason, others none")
-        if not unanswerable and not self.passages:
-            raise ValueError("answerable tasks need passages")
+        if not unanswerable and not self.passages and self.graph is None:
+            raise ValueError("answerable tasks need passages or a graph answer")
         if (self.question_type == "numeric") != (self.fact is not None):
             raise ValueError("numeric tasks, and only they, carry a fact")
-        computed = self.question_type in ("calc", "ranking")
-        if computed and self.computed is None:
-            raise ValueError("calc and ranking tasks need `computed`")
+        if self.question_type == "calc" and self.computed is None:
+            raise ValueError("calc tasks need `computed`")
+        if (
+            self.question_type == "ranking"
+            and self.computed is None
+            and self.graph is None
+        ):
+            raise ValueError("ranking tasks need `computed` or a graph answer")
+        if (self.data_kind == "graph") != (self.graph is not None):
+            raise ValueError("graph tasks, and only they, carry a graph answer")
+        if self.graph is not None and (
+            self.passages
+            or self.computed is not None
+            or self.question_type not in GRAPH_QUESTION_TYPES
+        ):
+            raise ValueError("graph tasks have no passages or `computed`")
         if self.question_type == "false_premise" and not self.hint:
             raise ValueError("false_premise tasks state the premise in `hint`")
         return self
@@ -271,11 +399,14 @@ class EvalQuestion(_Model):
     tags: tuple[str, ...] = ()
     hard_negative_chunks: tuple[str, ...] = ()
     split: Split | None = None  # v2+: `dev` or `test`; None for v1.x
+    graph: GraphAnswer | None = None
 
     @model_validator(mode="after")
     def _evidence(self) -> EvalQuestion:
-        if self.answerable != bool(self.evidence_groups):
+        if self.answerable != bool(self.evidence_groups or self.graph):
             raise ValueError("answerable questions, and only they, have evidence")
+        if self.graph is not None and (self.evidence_groups or self.source != "graph"):
+            raise ValueError("graph questions have source graph and no evidence")
         if any(not group for group in self.evidence_groups):
             raise ValueError("empty evidence group")
         return self
@@ -302,7 +433,7 @@ def hash_split(seed: int, task_id: str) -> Split:
 
 # Fields added for v2, left out of a task's or question's JSON at their
 # defaults so v1.x `tasks.jsonl`/`questions.jsonl` stay byte-identical.
-V2_FIELDS = ("computed", "tags", "hard_negative_chunks", "split")
+V2_FIELDS = ("computed", "tags", "hard_negative_chunks", "split", "graph")
 V2_COMPANY_FIELDS = ("former_names", "sector")
 
 

@@ -15,6 +15,7 @@ from src.llm import LLMResponseError, RerankResult
 from src.rag_engine.embedding.pipeline import run_native_rag_embeddings
 from src.rag_engine.indexing.pipeline import LoadRequest, run_qdrant_load
 from src.rag_engine.indexing.qdrant_store import SEC_FILINGS, switch_alias
+from src.rag_engine.retrieval.graph_facts import LAYER1_CORPUS, Layer1Graph
 from src.rag_engine.retrieval.metrics import MetricTable
 from src.rag_engine.retrieval.query import QueryAnalysis
 from src.rag_engine.retrieval.relations import GraphStore
@@ -147,7 +148,17 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> QdrantClient:
     return qdrant
 
 
-_OPTIONAL_ASKS = ("metrics", "relations", "risk_codes", "sic_codes")
+_OPTIONAL_ASKS = (
+    "metrics",
+    "relations",
+    "risk_codes",
+    "sic_codes",
+    "company_facts",
+    "cohort",
+    "rank_order",
+    "rank_basis",
+    "rank_limit",
+)
 
 
 def _analysis(**overrides: Any) -> str:
@@ -191,6 +202,8 @@ def _retrieve(
     today: date = TODAY,
     metrics: MetricTable | None = None,
     graph: GraphStore | None = None,
+    layer1: Layer1Graph | None = None,
+    text_search: bool = True,
 ) -> RetrievalResult:
     if analysis is not None and not json.loads(analysis)["searches"]:
         # The schema requires an English text; the question is English.
@@ -198,10 +211,13 @@ def _retrieve(
     chat = FakeChat([reply(analysis)]) if analysis is not None else None
     retriever = Retriever(
         client,
-        Models(FakeEmbedder(), chat, reranker or FakeReranker(), metrics, graph),
+        Models(
+            FakeEmbedder(), chat, reranker or FakeReranker(), metrics, graph, layer1
+        ),
         settings=settings or RetrieverSettings(min_results=1),
         today=today,
     )
+    retriever.text_search = text_search
     return retriever.retrieve(question)
 
 
@@ -587,3 +603,150 @@ def test_graph_passages_go_after_metrics_and_before_text(client: QdrantClient) -
     unasked = _analysis(fiscal_years=[2024], metrics=["revenue"], relations=[], **none)
     without = _retrieve(client, question, unasked, metrics=table, graph=FakeGraph())
     assert without.passages == plain.passages
+
+
+def _revenue_table() -> MetricTable:
+    return MetricTable.from_rows(
+        [
+            {
+                "cik": cik,
+                "member_id": None,
+                "metric": "revenue",
+                "fiscal_year": 2024,
+                "fiscal_period": "FY",
+                "period_start": date(2024, 1, 1),
+                "period_end": date(2024, 12, 31),
+                "value": amount,
+                "unit": "USD",
+                "concept": "Revenues",
+                "value_first_reported": amount,
+                "filings": 1,
+                "source_fact_id": "f",
+                "source_filing_id": "sec:0000000001-25-000001",
+            }
+            for cik, amount in ((ALPHA, 1_000.0), (BETA, 2_000.0))
+        ]
+    )
+
+
+def _layer1_graph() -> Layer1Graph:
+    auditor = "auditor:pcaob:42"
+    return Layer1Graph.from_rows(
+        {
+            "companies": [
+                {
+                    "cik": cik,
+                    "company_name": name,
+                    "sic": "3571",
+                    "sic_description": "Electronic Computers",
+                    "state_of_incorporation": "DE",
+                    "is_universe": True,
+                    "fiscal_year_end_month": 12,
+                    "fiscal_year_offset": 0,
+                }
+                for cik, name in ((ALPHA, "ALPHA CORP"), (BETA, "BETA INC"))
+            ],
+            "members": [
+                {
+                    "member_id": auditor,
+                    "cik": None,
+                    "label": "Auditor",
+                    "axis": "AuditorName",
+                    "vocabulary": "dei",
+                    "display_name": "Ernst & Young LLP",
+                    "role": "entity",
+                    "local_names": [],
+                }
+            ],
+            "company_members": [
+                {
+                    "cik": cik,
+                    "member_id": auditor,
+                    "edge": "AUDITED_BY",
+                    "first_period_end": date(2022, 12, 31),
+                    "last_period_end": date(2024, 12, 31),
+                    "filings": 3,
+                }
+                for cik in (ALPHA, BETA)
+            ],
+        }
+    )
+
+
+_NO_LAYER1: dict[str, Any] = {
+    "metrics": [],
+    "company_facts": [],
+    "cohort": [],
+    "rank_order": "none",
+    "rank_basis": "company_total",
+    "rank_limit": 0,
+}
+
+
+def test_layer1_passages_between_metrics_and_graph(client: QdrantClient) -> None:
+    question = "Who audits Alpha and who supplies it, and its fiscal 2024 revenue?"
+    graph_asks: dict[str, list[str]] = {
+        "relations": ["suppliers_of"],
+        "risk_codes": [],
+        "sic_codes": [],
+    }
+    asked = _analysis(
+        **(_NO_LAYER1 | graph_asks),
+        fiscal_years=[2024],
+    )
+    asked = json.dumps(
+        json.loads(asked)
+        | {"metrics": ["revenue"], "company_facts": [{"kind": "auditors", "names": []}]}
+    )
+    table, layer1 = _revenue_table(), _layer1_graph()
+    result = _retrieve(
+        client, question, asked, metrics=table, graph=FakeGraph(), layer1=layer1
+    )
+    corpora = [p.corpus for p in result.passages]
+    assert corpora[:3] == ["xbrl_metrics", LAYER1_CORPUS, "graph"]
+    assert corpora[3:] and set(corpora[3:]) == {"sec_filings"}
+    facts = result.passages[1]
+    assert facts.cik == ALPHA and "Ernst & Young" in facts.text
+    assert "layer1_s" in result.timings
+    assert result.plan.company_facts[0].kind == "auditors"
+    unasked = _analysis(**(_NO_LAYER1 | graph_asks), fiscal_years=[2024])
+    unasked = json.dumps(json.loads(unasked) | {"metrics": ["revenue"]})
+    plain = _retrieve(client, question, unasked, metrics=table, graph=FakeGraph())
+    without = _retrieve(
+        client, question, unasked, metrics=table, graph=FakeGraph(), layer1=layer1
+    )
+    assert without.passages == plain.passages
+
+
+def test_cohort_question_without_named_company(client: QdrantClient) -> None:
+    question = "Which companies are audited by Ernst & Young?"
+    asked = json.dumps(
+        json.loads(_analysis(**_NO_LAYER1, companies=[]))
+        | {
+            "cohort": [
+                {"kind": "auditors", "names": ["Ernst & Young"], "like_company": None}
+            ]
+        }
+    )
+    result = _retrieve(
+        client, question, asked, metrics=_revenue_table(), layer1=_layer1_graph()
+    )
+    cohort, *text = result.passages
+    assert cohort.corpus == LAYER1_CORPUS and cohort.cik == ""
+    # Tickers from the Qdrant company directory.
+    assert "(ALP) | 3571" in cohort.text and "(BET) | 3571" in cohort.text
+    # Unfiltered native search still runs.
+    assert text and {p.corpus for p in text} == {"sec_filings"}
+    assert {p.cik for p in text} == {ALPHA, BETA}
+
+
+def test_text_search_off_keeps_structured_passages(client: QdrantClient) -> None:
+    question = "What was Alpha's revenue in fiscal 2024?"
+    asked = _analysis(fiscal_years=[2024], metrics=["revenue"])
+    result = _retrieve(
+        client, question, asked, metrics=_revenue_table(), text_search=False
+    )
+    assert [p.corpus for p in result.passages] == ["xbrl_metrics"]
+    assert result.companies[0]["cik"] == ALPHA and result.ranking == []
+    assert "text search off: structured passages only" in result.notes
+    assert result.searches == [] and "rerank_s" not in result.timings

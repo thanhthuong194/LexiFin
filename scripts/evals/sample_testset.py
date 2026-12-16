@@ -35,8 +35,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--bronze-dir",
         type=Path,
-        help="SEC Bronze (universe snapshots, filings) read by --plan v2 "
-        "(default: <data-dir>/bronze/sec_filings)",
+        help="SEC Bronze (universe snapshots, filings) read by --plan v2, "
+        "v2dev and v2graph (default: <data-dir>/bronze/sec_filings)",
     )
     parser.add_argument(
         "--plan",
@@ -44,7 +44,9 @@ def parse_args() -> argparse.Namespace:
         default="v1",
         help="v1: 9 types, 100 tasks; v2: 16 types with minimums, sector and "
         "size strata, tags and hard negatives (use --total 150); v2dev: v2 "
-        "inputs, exact quotas of weak types for dev-only tasks (--total 120)",
+        "inputs, exact quotas of weak types for dev-only tasks (--total 120); "
+        "v2graph: 120 graph tasks from Gold layer 1 (graph_rag.*, --gold-dir) "
+        "with answers computed by code, no chunks (--task-prefix g)",
     )
     parser.add_argument(
         "--exclude-set",

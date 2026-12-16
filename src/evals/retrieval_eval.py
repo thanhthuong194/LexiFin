@@ -18,6 +18,10 @@ percents, not the computed result) the delivered passages state, in any
 rounding or unit; it credits passages that answer outside the writer's
 evidence (an earnings release, MD&A prose). Rows written before passages
 kept their text: none.
+Graph questions (`question.graph`) have no evidence chunks and stay out of
+the qrels and ranx runs: `context.answer_items` is the share of answer
+items (hops included) the delivered passages cover (`graph_match`, the same
+rule for every config), `context.all_items` 1 when all are covered.
 """
 
 from __future__ import annotations
@@ -35,7 +39,6 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 from qdrant_client import QdrantClient, models
-from ranx import Qrels, Run, compare, evaluate
 
 from src.data_pipeline.storage.bronze import atomic_write_text
 from src.data_pipeline.storage.iceberg import (
@@ -46,13 +49,21 @@ from src.data_pipeline.storage.iceberg import (
     values_filter,
 )
 from src.data_pipeline.storage.native_rag.chunks import CHUNKS_TABLE
+from src.evals.graph_match import coverage
 from src.evals.numbers import amounts, figures, states_expected
+from src.evals.runs import same_set
 from src.evals.testset import CELL_KEYS, EvalQuestion, Language, normalize
 from src.rag_engine.indexing.qdrant_store import point_id
 from src.rag_engine.retrieval.corpora import CORPORA
 from src.rag_engine.retrieval.factory import SERVER_ERRORS
 from src.rag_engine.retrieval.retriever import RetrievalResult, SearchUsed
 from src.rag_engine.retrieval.search import qdrant_filter
+
+with warnings.catch_warnings():
+    # ranx's report.py has invalid escapes in LaTeX strings: a SyntaxWarning
+    # each time it is compiled without a cached .pyc (fresh venv, CI).
+    warnings.filterwarnings("ignore", "invalid escape sequence", SyntaxWarning)
+    from ranx import Qrels, Run, compare, evaluate
 
 METRICS = (
     "hit_rate@1",
@@ -79,7 +90,12 @@ METRIC_KEYS = (
 HARD_NEGATIVE_K = 8
 HARD_NEGATIVE = f"post.hard_negative@{HARD_NEGATIVE_K}"
 # Shown in the report only when a row has them (v1.x reports unchanged).
-OPTIONAL_KEYS = (HARD_NEGATIVE,)
+OPTIONAL_KEYS = (
+    HARD_NEGATIVE,
+    "context.answer_items",
+    "context.all_items",
+    "query.metric",
+)
 HEADLINE = (
     "post.hit_rate@8",
     "post.mrr@10",
@@ -90,11 +106,12 @@ HEADLINE = (
 BREAKDOWNS = ("question_type", "data_kind", *CELL_KEYS)
 # v2 breakdowns (name -> EvalQuestion field), shown only when a question
 # has a value.
-OPTIONAL_BREAKDOWNS = {"tag": "tags", "split": "split"}
+OPTIONAL_BREAKDOWNS = {"tag": "tags", "split": "split", "template": "graph"}
 # Columns of a breakdown table, when not HEADLINE.
 BREAKDOWN_COLUMNS = {
     "reason": ("unanswerable.rejected", "query.unknown_flagged"),
     "tag": (*HEADLINE, HARD_NEGATIVE),
+    "template": ("context.answer_items", "context.all_items", "query.company"),
 }
 COMPARE_METRICS = ("hit_rate@8", "mrr@10", "ndcg@10")
 FAILURE_K = 8
@@ -147,13 +164,14 @@ def evidence_chunks(
                 files=values_filter("chunk_id", ids),
             )
         }
+    # Graph questions have no evidence groups: not in qrels or runs.
     relevance = {
-        q.id: match_groups(q, holders, texts) for q in questions if q.answerable
+        q.id: match_groups(q, holders, texts) for q in questions if q.evidence_groups
     }
     original = {
         q.id: match_groups(q, holders, texts, original_only=True)
         for q in questions
-        if q.answerable
+        if q.evidence_groups
     }
     return relevance, original, version
 
@@ -265,6 +283,12 @@ def result_row(
             "wants_latest": plan.wants_latest,
             "filed_months": list(plan.filed_months),
             "texts": dict(plan.texts),
+            "metrics": list(plan.metrics),
+            "company_facts": [asdict(f) for f in plan.company_facts],
+            "cohort": [asdict(c) for c in plan.cohort],
+            "rank_order": plan.rank_order,
+            "rank_basis": plan.rank_basis,
+            "rank_limit": plan.rank_limit,
             # Corpus languages searched with the question itself, untranslated.
             "untranslated": sorted(
                 {CORPORA[c].language for c in plan.corpora if c in CORPORA}
@@ -293,6 +317,8 @@ def result_row(
                     d for h in p.hit_chunk_ids for d in duplicates.get(h, ())
                 ],
                 "company_name": p.company_name,
+                "cik": p.cik,
+                "corpus": p.corpus,
                 "form": p.form,
                 "fiscal_year": p.fiscal_year,
                 "fiscal_period": p.fiscal_period,
@@ -404,7 +430,7 @@ class Scored:
 class Scoring:
     scored: list[Scored]
     errors: list[Row]
-    qrels: Any  # ranx Qrels
+    qrels: Any  # ranx Qrels; None without evidence-chunk questions
     runs: dict[str, Any]  # f"{list}_{language}" -> ranx Run
     unmapped: list[tuple[str, int]]  # (question ID, group index)
 
@@ -473,10 +499,12 @@ def _row_metrics(
     expected, plan = question.expected, row["plan"]
     flagged = bool(row["unresolved_companies"]) or not row["passages"]
     reason = question.cell.get("reason")
+    graph = question.graph
+    cohort_only = graph is not None and bool(graph.cohort) and not expected.ciks
     metrics: dict[str, float | None] = {
-        "query.company": float(
-            {c["cik"] for c in row["companies"]} == set(expected.ciks)
-        ),
+        "query.company": None
+        if cohort_only
+        else float({c["cik"] for c in row["companies"]} == set(expected.ciks)),
         "query.unknown_flagged": float(flagged) if expected.unknown_companies else None,
         "query.language": float(plan["language"] == row["language"]),
         "query.llm_plan": float(plan["source"] == "llm"),
@@ -487,7 +515,15 @@ def _row_metrics(
         ),
         "unanswerable.rejected": float(flagged) if reason == REJECTABLE else None,
     }
-    if question.answerable:
+    if graph is not None:
+        covered = coverage(row["passages"], graph)
+        metrics["context.answer_items"] = sum(covered) / len(covered)
+        metrics["context.all_items"] = float(all(covered))
+        metrics["context.answer_figures"] = answer_figures(question, row["passages"])
+        metric = graph.params.get("metric")
+        if metric and "metrics" in plan:
+            metrics["query.metric"] = float(metric in plan["metrics"])
+    elif question.answerable and groups:
         admits = [a for a in row["filter_admits"] if a is not None]
         metrics["query.filter_admits_evidence"] = (
             sum(admits) / len(admits) if admits else None
@@ -533,8 +569,13 @@ def score(
     by_id = {q.id: q for q in questions}
     rows = [r for r in rows if r["question_id"] in by_id]
     ok = [r for r in rows if not r.get("error")]
-    qrels = Qrels(
-        {qid: {f"g{i}": 1 for i in range(len(gs))} for qid, gs in relevance.items()}
+    # None without evidence-chunk questions (a graph-only set).
+    qrels = (
+        Qrels(
+            {qid: {f"g{i}": 1 for i in range(len(gs))} for qid, gs in relevance.items()}
+        )
+        if relevance
+        else None
     )
     pairs = [
         (
@@ -596,11 +637,18 @@ def means(items: Iterable[Scored]) -> dict[str, tuple[float, int]]:
 
 
 def failures(scoring: Scoring) -> list[Scored]:
-    """Answerable rows with no group found in the delivered top FAILURE_K."""
+    """Answerable rows with no group found in the delivered top FAILURE_K;
+    graph rows whose passages cover no answer item."""
 
     key = f"post.hit_rate@{FAILURE_K}"
     return [
-        s for s in scoring.scored if s.question.answerable and not s.metrics.get(key)
+        s
+        for s in scoring.scored
+        if (
+            s.metrics.get("context.answer_items") == 0
+            if s.question.graph is not None
+            else s.question.answerable and not s.metrics.get(key)
+        )
     ]
 
 
@@ -708,6 +756,11 @@ def _failure(item: Scored) -> list[str]:
         *(f"  - search {s['corpus']}: {s['filter']}" for s in row["searches"]),
         *(f"  - note: {n}" for n in row["notes"]),
     ]
+    graph = item.question.graph
+    if graph is not None:
+        covered = coverage(row["passages"], graph)
+        missed = [i.label for i, c in zip(graph.items, covered, strict=True) if not c]
+        lines.append(f"  - items not covered: {'; '.join(missed)}")
     for p in row["passages"][:3]:
         period = (
             f"FY{p['fiscal_year']} {p['fiscal_period'] or ''}".strip()
@@ -800,7 +853,8 @@ def write_outputs(
     """Score `results.jsonl`; write qrels, ranx runs, scores and the report."""
 
     scoring = score(questions, load_rows(run_dir / "results.jsonl"), relevance)
-    scoring.qrels.save(str(run_dir / "qrels.json"))
+    if scoring.qrels is not None:
+        scoring.qrels.save(str(run_dir / "qrels.json"))
     for name, run in scoring.runs.items():
         run.save(str(run_dir / f"run_{name}.json"))
     summary = {
@@ -824,17 +878,7 @@ def compare_runs(
     share the question set, languages, split and limit, and have scored the same
     (question, language) pairs; otherwise ValueError."""
 
-    configs = [
-        json.loads((d / "config.json").read_text(encoding="utf-8")) for d in run_dirs
-    ]
-    shared = {
-        json.dumps(
-            [c["questions"]["sha256"], c["languages"], c.get("split"), c.get("limit")]
-        )
-        for c in configs
-    }
-    if len(shared) > 1:
-        raise ValueError("runs differ in question set, languages, split or limit")
+    configs = same_set(run_dirs)
     scored = [
         {
             (r["question_id"], r["language"])
@@ -845,6 +889,8 @@ def compare_runs(
     ]
     if any(s != scored[0] for s in scored[1:]):
         raise ValueError("runs scored different (question, language) pairs")
+    if not (run_dirs[0] / "qrels.json").exists():
+        return "# Retrieval runs compared\n\nNo question has evidence chunks.\n"
     qrels = Qrels.from_file(str(run_dirs[0] / "qrels.json"))
     lines = [
         "# Retrieval runs compared",

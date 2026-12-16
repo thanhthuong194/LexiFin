@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from src.evals.universe import (
-    OUTSIDE_CURATED,
+from src.evals.universe import OUTSIDE_CURATED, outside_companies
+from src.rag_engine.universe import (
+    CompanyProfile,
+    company_sector,
     display_name,
     holdings_sectors,
     load_universe,
-    outside_companies,
+    sic_sector,
     ticker_key,
 )
 
@@ -119,3 +121,16 @@ def test_display_names() -> None:
     assert display_name("PTT Public Company") == "PTT"
     assert display_name("Meta Platforms, Inc.") == "Meta Platforms"
     assert all(c.name == display_name(c.name) for c in OUTSIDE_CURATED)
+
+
+def test_sic_sector_and_company_sector() -> None:
+    assert sic_sector("1311") == "Energy"
+    assert sic_sector("2834") == "Health Care"
+    assert sic_sector("3571") == "Information Technology"
+    assert sic_sector("6798") == "Real Estate"
+    assert sic_sector("6021") == "Financials"
+    assert sic_sector(None) is None
+    ivv = CompanyProfile("1", "X", (), "Utilities", 1.0, 1)
+    assert company_sector(ivv, "3571") == "Utilities"
+    assert company_sector(None, "3571") == "Information Technology"
+    assert company_sector(CompanyProfile("1", "X", (), None, 1.0, 1), None) is None
