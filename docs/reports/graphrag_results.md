@@ -319,7 +319,8 @@ Thêm vào v2 (cùng chia dev/test theo hash; chỉ sửa theo dev), khoảng 12
 - 30 relation, 25 multi_hop, 25 aggregation, 20 ranking, 20 temporal.
 - Đáp án tính tất định từ lớp 1 khi có thể, như v2 tính calc/ranking từ XBRL. Ví dụ: "những công ty báo doanh thu tại Trung Quốc năm FY2025" (101 công ty có member `CN`), "công ty nào nộp 8-K 5.02 trong Q1 2024 ở ngành X".
 - Câu cần lớp 2 do writer viết từ claim đã chấm tay.
-- Chạy 3 cấu hình (native / graph / kết hợp), so sánh bằng paired t-test như `--compare`.
+- Chạy 3 cấu hình (native / graph / kết hợp), so sánh bằng `eval_answers.py --compare` (sign-flip test ghép cặp, numpy, 10.000 lần rút).
+- **Trạng thái (16/12/2026): code xong, chưa chạy.** Spec `docs/plans/graphrag_layer1_retrieval_eval_spec.md` (Part 0 là bản chốt). Bộ câu lớp 1: `--plan v2graph`, 120 task (relation 30, aggregation 25, ranking 20, multi_hop 25, temporal_change 20), đáp án `GraphAnswer` tính bằng code, nằm ở `evals/sets/v2/graph/` (`v2/questions.jsonl` giữ nguyên); chấm `answer.item_recall`/`set_f1`/`exact`, `context.answer_items` (`src/evals/graph_match.py`). Truy xuất lớp 1: `--layer1-gold-dir`, `--universe-bronze-dir`, `--no-text` (`docs/data/native_rag_model.md` §7 bước 9). Câu cần lớp 2 chưa làm. Còn chờ: ổ DATA (Gold/Bronze 500 công ty) để lấy mẫu, writer Claude Sonnet, server model cho các lượt eval.
 
 ### 8.5 Hệ thống
 
@@ -365,6 +366,8 @@ Thêm vào v2 (cùng chia dev/test theo hash; chỉ sửa theo dev), khoảng 12
 | 4 | Lát 50 công ty (bán dẫn, phần cứng, ngân hàng); hợp nhất thực thể | Có | Đồ thị 50 công ty, eval câu quan hệ | gộp nhầm ≤ 0,02 |
 | 5 | 500 công ty (nếu đủ tài nguyên); lớp 3 | Có | Đồ thị đầy đủ | |
 | 6 | Chạy test một lần; báo cáo | Generator, judge | Con số chính thức | |
+
+Trạng thái (16/12/2026): bước 1 xong (§4.4); bước 2 có công cụ chỉ tiêu (§8.6) và truy xuất lớp 1 (code xong, chưa eval); bước 0 có code bộ eval lớp 1 (§8.4), chưa lấy mẫu, chưa viết câu, chưa chạy mốc native.
 
 Bước 0–2 làm được ngay, không cần quota mới. Chúng nhắm vào các loại câu yếu nhất, nên là phần nhiều khả năng mang lại kết quả rõ nhất.
 

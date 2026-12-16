@@ -9,6 +9,12 @@ with every `evals/sets/v2/batches/` and `evals/sets/v2/drafts/` path read as
 `evals/sets/v2/extra/batches/` and `evals/sets/v2/extra/drafts/` (task IDs
 `x0001`…); everything else is unchanged.
 
+Graph set (`--plan v2graph --out-dir evals/sets/v2/graph`): read the paths as
+`evals/sets/v2/graph/batches/` and `evals/sets/v2/graph/drafts/` (task IDs
+`g0001`…) and follow "v2graph additions" below instead of the passage rules;
+add `docs/plans/graphrag_layer1_retrieval_eval_spec.md` (Part 0) to the
+reading list.
+
 ---
 
 You are writing questions for a frozen evaluation set of LexiFin, a RAG system
@@ -93,6 +99,64 @@ with scripts; every question is read and written by hand.
 - `unanswerable`: ask naturally about `hint` (a company outside the corpus,
   often from a smaller country, a period not covered, or an absent topic);
   `evidence_quotes` empty.
+
+## v2graph additions (graph tasks, `g0001`…)
+
+Graph tasks have **no passages**. `graph` holds the answer code computed from
+the GraphRAG layer-1 Gold tables: `items` (in order for `ranking`/`series`;
+`hop` items are intermediates, not answers), `cohort_label`, `cohort` (the
+companies the question ranges over), `excluded` (ambiguous; never name
+them), `distractors` (wrong answers; never name them), `rows` (source rows;
+`shown` gives names, values, fiscal labels, period ends, 8-K filing dates,
+concepts); the task's `hint` says what is asked. You word the question and
+the reference. **Never change, add, drop or reorder an item, never change an
+item's label or value, and never compute anything.**
+
+- `question_en`: what the persona would ask, with the exact scope:
+  - the cohort as `cohort_label` says, in everyday words ("S&P 500
+    utilities", "large-cap health care companies in the S&P 500");
+  - the period as the items' `period`s say ("fiscal 2024"; cohorts: "in
+    their fiscal 2024"; 8-K quarters: "in Q1 2024 (January–March)");
+  - the predicate: auditor, country, exchange, 8-K item with its plain
+    meaning and code, metric in plain words.
+
+  Do not name any answer company in `aggregation`, `cohort_top` or multi_hop
+  set questions. Name every company in `companies` per `mention_style`,
+  including the anchor of a multi_hop question ("audited by the same firm as
+  Apple"); never name the hop item (the anchor's auditor) in the question.
+  State `k` for top-k ("which three…").
+- Geography: ask which companies *report figures for <country> as a separate
+  line* (not "operate in", not "revenue from": any reported value for that
+  country counts, even when `hint` says revenue); amounts (`member_value`,
+  `filter_then_rank`) are the metric `rows.shown` gives. Segments and
+  products: "which segments/product lines does X report figures for in
+  fiscal 2024".
+- First/last seen: "Since which fiscal year has X reported <member> as a
+  segment?" or "When did X last report…". Auditor change: "In which fiscal
+  year did X switch auditors from A to B?". Never "according to the data".
+- `question_vi`: the same question as a Vietnamese investor would write it;
+  same scope, period and k; company, auditor, segment and product names as in
+  English; countries may be in Vietnamese ("Vương quốc Anh", "nước Đức", not
+  a bare "Anh"/"Đức").
+- `reference_answer` (English, 1–3 sentences; a list may run longer):
+  - name **every** item in `items` by its `label` (or a name in `names`), hop
+    items too, and no `cohort` company that is not an item;
+  - `ranking`: the items in order with values (≥ 3 significant digits, unit,
+    fiscal label), lowest first only when `order="asc"`;
+  - `series`: every year's value and the direction, with `change` to 1
+    decimal ("rose 12.3%");
+  - multi_hop: name the hop item ("Apple's auditor, Ernst & Young LLP, also
+    audits …"); `filter_then_rank`: the company with its amount;
+  - `split_adjusted` in `params`: say the values are split-adjusted.
+- `evidence_quotes`: always `[]`.
+- `SKIP:` when the scope cannot be phrased naturally (a cohort label no
+  person would use) or a member name is unreadable.
+
+Graph review checklist: every item (hops too) is in the reference and no
+cohort non-item, distractor or excluded company is; the order is right;
+scope, period, predicate and k are right in en and vi; no answer company
+leaks into an aggregation, `cohort_top` or multi_hop set question; no 6+ word
+copy of a `rows.shown` description.
 
 ## Review checklist (second sub-agent)
 

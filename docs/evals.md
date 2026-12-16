@@ -9,10 +9,14 @@ Retrieval and answers are scored against the same frozen question set.
   `questions.jsonl` (checked `EvalQuestion`s), `check_report.md`.
   `sample_testset.py` also writes `batches/` (tasks per writer:
   `split_batches(tasks, N)`, so drafts `batch_<n>` map back) and
-  `coverage.json`; v2 does not keep them.
+  `coverage.json`; v2 does not keep them. The graph set lives in
+  `evals/sets/v2/graph/` (task IDs `g0001…`); `v2/questions.jsonl` is
+  unchanged.
 - `evals/runs/`, `evals/cache/` (gitignored): eval runs, query-model replies.
-- Code: `src/evals/` (`testset` schema, `sampling`, `checks`, `numbers`,
-  `retrieval_eval`, `answer_eval`, `answer_judge`), scripts in `scripts/evals/`.
+- Code: `src/evals/` (`testset` schema, `sampling`, `checks`, `mentions`,
+  `numbers`, `retrieval_eval`, `answer_eval`, `answer_judge`; graph set:
+  `graph_data`, `graph_templates`, `sampling_graph`, `graph_match`), scripts
+  in `scripts/evals/`.
 
 ## Flow
 
@@ -32,6 +36,22 @@ Retrieval and answers are scored against the same frozen question set.
    every chunk its tasks show or list as hard negatives, and its outside
    companies (log `eval_sampling_excluded`); `--split` fixes every task's
    `split`; `--out-dir` must differ from `--exclude-set`.
+   Graph set (spec `docs/plans/graphrag_layer1_retrieval_eval_spec.md`,
+   Part 0 binding):
+   `sample_testset.py --set-id v2 --plan v2graph --total 120 --seed 3 --as-of <date> --task-prefix g --out-dir evals/sets/v2/graph --batches 8 --bronze-dir <bronze> --data-dir <silver> --gold-dir <gold>`
+   (`as_of` ≥ the newest `period_end` in Gold). Tasks come from the
+   layer-1 Gold tables only (no chunks, no Silver): `data_kind`/`source`
+   `graph`, and `graph` (`GraphAnswer`) holds the answer computed by code:
+   items (ordered for ranking/series), cohort, excluded IDs, source rows.
+   Quotas (templates in `graph_templates.TEMPLATES`): relation 30
+   (auditor_of, exchanges_of, segments_of, geographies_of, products_of,
+   member_value, filed_items), aggregation 25 (companies_in_country,
+   companies_by_auditor, companies_filed_item, companies_on_exchange),
+   ranking 20 (cohort_top, named_ranking), multi_hop 25
+   (shared_auditor_peers, auditor_and_country, filter_then_rank),
+   temporal_change 20 (metric_trend, member_first_seen, member_last_seen,
+   auditor_change); shortfalls refill from the same type. Cohorts are
+   universe companies by GICS sector (Bronze IVV holdings) or SIC prefix.
 2. Writers (Claude agents, one batch each) answer every task of their batch
    following the brief below, into `drafts/<batch>.jsonl`; a second agent
    reviews the drafts.
@@ -70,6 +90,15 @@ Retrieval and answers are scored against the same frozen question set.
    `check_testset.py --set-dir evals/sets/v2 --tasks evals/sets/v2/tasks.jsonl evals/sets/v2/extra/tasks.jsonl --drafts evals/sets/v2/drafts evals/sets/v2/extra/drafts --assign-splits --data-dir <silver> --gold-dir <gold>`
    (500-company Silver/Gold); add `--out`/`--report` elsewhere to compare
    without touching the frozen `questions.jsonl`.
+   Graph set: `check_testset.py --set-dir evals/sets/v2/graph --assign-splits --data-dir <silver> --gold-dir <gold> --bronze-dir <bronze>`.
+   Graph tasks skip evidence checks and need `evidence_quotes` empty;
+   errors when the reference misses an item (hops too), names a cohort
+   company that is not an item or a distractor, breaks a ranking's order
+   or a series' values/direction, or an aggregation/`cohort_top`/multi_hop
+   set question names an answer company; warnings for a missing k,
+   predicate or cohort scope. `verify_graph` recomputes every answer from
+   the current Gold: `graph_answer_stale` when items, order or excluded
+   IDs differ (layer 1 rebuilt since sampling).
    A person (or a non-Claude LLM) reviews a sample, shown the full passages,
    not only the quotes; then the set is frozen (never edited; a change is a
    new version).
@@ -81,7 +110,18 @@ Retrieval and answers are scored against the same frozen question set.
    v2 reports add tables per tag and per split, and `post.hard_negative@8`:
    share of answerable rows with hard negatives where one ranks above the
    first evidence chunk in the delivered top 8 (shown only when a question
-   has hard negatives).
+   has hard negatives). Graph questions stay out of the qrels and ranx
+   runs: `context.answer_items` = share of answer items (hops included)
+   the delivered passages cover, `context.all_items` = 1 when all are;
+   report tables per template. Structured passages (corpora `xbrl_metrics`,
+   `xbrl_graph`, `graph`) cover an item on one line: the subject company
+   (passage `cik` or `company` cell), the item token as whole words (set
+   items: every predicate token too) and its period in the `asked`,
+   `fiscal period` or `first FY..last FY` cells. Text passages are scored
+   leniently: any passage of the company stating the token anywhere covers
+   it, with no period check (amounts also in millions/thousands), so text
+   coverage is an upper bound. `--compare` on a graph-only set has no ranx
+   section; compare those runs with `eval_answers.py --compare`.
 
 Evidence is a Silver `block_id` plus a verbatim quote, so a set outlives chunk
 rule changes. A retrieved chunk is relevant when it holds the block and shows
@@ -114,7 +154,26 @@ t0077 split table loses its title).
    correctness against the English reference (correct/partial/incorrect,
    across languages and rounding) and faithfulness against every passage
    shown (hallucination; citation precision is the deterministic metric).
-   `--rejudge RUN` judges stored answers again.
+   `--rejudge RUN` judges stored answers again. Graph questions
+   (`graph_match`): `answer.item_recall` (answer items named),
+   `answer.set_precision` / `answer.set_f1` (set shape; cohort non-items and
+   distractors count as wrong, excluded IDs and named companies never),
+   `answer.exact` (value: the item, with its amount for a company item;
+   set: every answer, nothing wrong; ranking: all, in order; series: every
+   period and value plus the direction), `answer.order` (ranking); names match as whole
+   words. `--compare RUN RUN...` (first = baseline): paired sign-flip test
+   (numpy, 10,000 draws, seed 0) per metric on the (question, language)
+   pairs every run scored, also per question type and template; runs must
+   share questions, languages, split and limit.
+
+Graph configs (same day, servers and query cache; `--today` from the
+set's `set.json` for retrieval), each run with `--questions evals/sets/v2/graph/questions.jsonl --split dev`:
+native (no flags); graph (`--layer1-gold-dir <gold> --universe-bronze-dir <bronze> --graph-url <bolt> --no-text`);
+combined (graph without `--no-text`). Run configs record
+`metrics_gold_dir`, `layer1_gold_dir`, `universe_bronze_dir`, `graph_url`
+(bool) and `text`; `--resume` treats them as run identity, and runs written
+before them read as native. Also run native vs combined on
+`v2/questions.jsonl` (dev) to check text questions do not regress.
 
 Model roles stay in different families: Claude writes questions; the answer
 model (gpt-oss) and the judge (qwen-3.8-27b) must not be Claude.
@@ -166,4 +225,5 @@ with tickers and aliases, `persona`, `mention_style`, `question_type`, `fact`,
 
 Types and rules added for v2 (`former_name`, `relative_time`, `calc`,
 `ranking`, `temporal_change`, `event_8k`, `relation`, `aggregation`,
-`false_premise`): `docs/plans/eval_v2_writer_prompt.md`.
+`false_premise`): `docs/plans/eval_v2_writer_prompt.md`; graph tasks:
+its "v2graph additions" section.
