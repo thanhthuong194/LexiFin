@@ -98,6 +98,9 @@ def test_clean_name_and_name_key() -> None:
     assert name_key("Linked In Corporation") == name_key("LinkedIn") == "linkedin"
     assert clean_name("Google Cloud Segment") == "Google Cloud"
     assert clean_name("Segment") == "Segment"
+    assert (
+        clean_name("Boardwalk Pipeline Partners, LP") == "Boardwalk Pipeline Partners"
+    )
     member = MemberRow(
         "m",
         "c",

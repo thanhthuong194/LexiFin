@@ -345,6 +345,8 @@ NAME_SUFFIXES = (
     "corporation",
     "ltd",
     "plc",
+    "lp",
+    r"l\.p",
 )
 GENERIC_NAME = re.compile(
     r"^(all )?others?\b|^corporate|^total|^eliminat|customer [a-z]$|"

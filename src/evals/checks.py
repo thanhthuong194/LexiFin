@@ -118,6 +118,7 @@ RELATIVE_TIME = re.compile(
     r"\b(last|this|past) (fiscal )?(quarter|year)\b|"
     r"\b(latest|most recent|previous|prior) (fiscal )?(quarter|year)\b|"
     r"\b(one|two|three|four|five|\d+) (fiscal )?(quarters?|years?) ago\b|"
+    r"\b(last|past) (two|three|four|five|\d+) (fiscal )?(quarters|years)\b|"
     r"\bbefore the (latest|most recent)\b|"
     r"năm ngoái|năm nay|quý này|vừa qua|vừa rồi|cách đây|"
     r"(quý|năm)( tài chính)? gần nhất|"

@@ -12,6 +12,7 @@ from src.evals.graph_templates import (
     SET_MAX_SHARE,
     SET_MIN,
     TEMPLATES,
+    _inside,
     _revenue_of,
     answer_for,
     cohort_of,
@@ -215,6 +216,11 @@ def test_filter_then_rank_value_prefers_shared_geo_member() -> None:
     assert chosen is not None and chosen.member_id == jp
 
 
+def test_distractor_inside_an_item_label() -> None:  # v2graph g0061 Carnival
+    assert _inside("Australia", ["Australia And Asia", "Europe"])
+    assert not _inside("Austria", ["Australia And Asia"])
+
+
 def test_geographies_of() -> None:
     assert answer("geographies_of", cik=U4, fiscal_year="2024") is None  # US only
     result = found("geographies_of", cik=S1, fiscal_year="2025")
@@ -229,7 +235,9 @@ def test_products_never_summed_vintages_not_mixed() -> None:
         "Vector 365 Commercial Cloud",
         "Xbox Content",
     ]
-    assert [d.label for d in result.distractors] == ["Vector 365 Commercial"]
+    # The old vintage "Vector 365 Commercial" is inside an item label: naming
+    # the item would name it, so it is no distractor.
+    assert result.distractors == ()
     assert "LinkedIn" not in result.items[0].names  # same key as the label
     s1 = found("products_of", cik=S1, fiscal_year="2025")
     assert labels(s1) == ["Automotive", "Data Center", "Gaming"]
@@ -436,6 +444,9 @@ def test_named_ranking() -> None:
     )
     assert ciks(result) == [W2, S4, S1]
     assert result.cohort == ()  # anchors left out
+    hint = TEMPLATES["named_ranking"].hint(result, DIRECTORY)
+    names = [DIRECTORY.refs[c].name for c in (S1, S4, W2)]  # params order, not ranked
+    assert [hint.index(n) for n in names] == sorted(hint.index(n) for n in names)
     assert (
         answer(
             "named_ranking",

@@ -10,6 +10,7 @@ ambiguous + unknown.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -890,6 +891,14 @@ def _segments_add_up(
     return abs(parts - amount(total)) <= SEGMENT_SUM_TOLERANCE * abs(amount(total))
 
 
+def _inside(name: str, labels: Sequence[str]) -> bool:
+    """`name` is a whole-word part of a label (`Australia` in `Australia And
+    Asia`): a correct answer would name it, so it cannot be a distractor."""
+
+    pattern = re.compile(rf"(?<!\w){re.escape(name.lower())}(?!\w)")
+    return any(pattern.search(label.lower()) for label in labels)
+
+
 def _member_set(
     label: str,
     template: str,
@@ -940,10 +949,12 @@ def _member_set(
         )
         for m in usable
     )
+    labels = [tables.members[m].display_name for m in usable]
     distractors = sorted(
         m
         for m in other_years - set(present)
         if usable_member(tables.members[m], company)
+        and not _inside(tables.members[m].display_name, labels)
     )[:MAX_DISTRACTORS]
     return GraphAnswer(
         template=template,
@@ -1743,7 +1754,17 @@ def _country(answer: GraphAnswer) -> str:
 
 
 def _hop(answer: GraphAnswer) -> str:
-    return next((i.label for i in answer.items if i.kind == "auditor"), "")
+    """The auditor's name: a hop item, else the `params` auditor's member row."""
+    hop = next((i.label for i in answer.items if i.kind == "auditor"), "")
+    auditor = answer.params.get("auditor", "")
+    return hop or next(
+        (
+            r.shown.get("display_name", "")
+            for r in answer.rows
+            if r.table == "members" and r.key.get("member_id") == auditor
+        ),
+        "",
+    )
 
 
 def _hint(answer: GraphAnswer, directory: Directory) -> str:
@@ -1786,8 +1807,9 @@ def _hint(answer: GraphAnswer, directory: Directory) -> str:
             f"by {metric} in their {fy}"
         ),
         "named_ranking": lambda: (
-            f"rank {', '.join(i.label for i in answer.items)} by {metric} "
-            f"for {fy}, highest first"
+            # Names in `params` (CIK) order: the answer order would leak it.
+            f"rank {', '.join(directory.refs[c].name for c in p['ciks'].split('|'))} "
+            f"by {metric} for {fy}, highest first"
         ),
         "shared_auditor_peers": lambda: (
             f"other {scope} audited by the same firm as {who} ({_hop(answer)}) for {fy}"

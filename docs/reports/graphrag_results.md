@@ -1,6 +1,6 @@
 # GraphRAG: kế hoạch triển khai và kết quả dự kiến (27/11/2026)
 
-Trạng thái: **chưa có code GraphRAG**, đang chờ quota API model. Báo cáo này mô tả cách làm, các thông số và metrics, kèm con số dự kiến. Kế hoạch thay mục 5–11 của `graphrag.md` (13/11), vì bản đó giả định có 8×H100.
+Trạng thái (16/12/2026): lớp 1 đã build trên 500 công ty (§4.4); code lớp 2, truy xuất lớp 1 và bộ eval đồ thị đã xong, chưa chạy eval; lớp 2 mới chạy thử (65 claim), chờ model (§9.1). Báo cáo này mô tả cách làm, các thông số và metrics, kèm con số dự kiến. Kế hoạch thay mục 5–11 của `graphrag.md` (13/11), vì bản đó giả định có 8×H100.
 
 Quy ước số liệu:
 
@@ -367,7 +367,11 @@ Thêm vào v2 (cùng chia dev/test theo hash; chỉ sửa theo dev), khoảng 12
 | 5 | 500 công ty (nếu đủ tài nguyên); lớp 3 | Có | Đồ thị đầy đủ | |
 | 6 | Chạy test một lần; báo cáo | Generator, judge | Con số chính thức | |
 
-Trạng thái (16/12/2026): bước 1 xong (§4.4); bước 2 có công cụ chỉ tiêu (§8.6) và truy xuất lớp 1 (code xong, chưa eval); bước 0 có code bộ eval lớp 1 (§8.4), chưa lấy mẫu, chưa viết câu, chưa chạy mốc native.
+Trạng thái (16/12/2026): bước 1 xong (§4.4); bước 2 có công cụ chỉ tiêu (§8.6) và truy xuất lớp 1 (code xong); bước 0: bộ đồ thị `evals/sets/v2/graph` đã chốt (120 task lấy mẫu trên Gold 500 công ty trong 26 s, 117 câu sau 3 SKIP, 47 dev / 70 test, check 0 lỗi), chưa chạy mốc native.
+
+Mốc sàn cấu hình graph trên dev (`--no-text --no-llm`, đọc câu hỏi bằng luật, run `20261216-080551_graph_nollm_dev`): `context.answer_items` 0,346 en / 0,304 vi. Câu về một công ty (kiểm toán, đổi kiểm toán, sàn, segment, năm đầu/cuối báo cáo) đạt 1,0; câu nhóm, xếp hạng, chỉ tiêu theo năm đạt 0 vì luật không đọc được chỉ tiêu và điều kiện nhóm (`query.metric` 0): cần query model.
+
+Lỗi quy tắc lớp 1 thấy khi viết bộ đồ thị (chưa sửa, 2 task SKIP): `revenue` của ngân hàng lấy `RevenueFromContractWithCustomer*` (phần phí, Regions FY2020 84 tr USD); member được coi là có báo cáo chỉ nhờ một dòng giá trị 0 (NRG Vivint FY2022).
 
 Bước 0–2 làm được ngay, không cần quota mới. Chúng nhắm vào các loại câu yếu nhất, nên là phần nhiều khả năng mang lại kết quả rõ nhất.
 

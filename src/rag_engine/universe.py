@@ -34,11 +34,11 @@ class CompanyProfile:
 
 def display_name(name: str) -> str:
     """A name as people write it: legal tail dropped (`PFIZER INC` ->
-    `Pfizer`, `ASML HOLDING NV` -> `ASML`); all-caps names title-cased,
+    `Pfizer`, `ASML HOLDING NV` -> `ASML`, `& CO` dropped); all-caps names title-cased,
     keeping words of up to 3 letters as acronyms (`KLA`); a trailing `COM`
     gets its dot back (`AMAZON COM INC` -> `Amazon.com`)."""
 
-    short = _LEGAL_TAIL.sub("", name).strip(" ,") or name
+    short = _LEGAL_TAIL.sub("", name).strip(" ,&") or name  # `ELI LILLY & CO`
     short = _DOT_COM.sub(".COM", short)
     if not short.isupper() or (" " not in short and len(short) <= 4):
         return short  # mixed case as filed, or a lone acronym (`ASML`)

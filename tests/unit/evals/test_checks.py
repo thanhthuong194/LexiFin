@@ -966,6 +966,11 @@ def test_generic_name_words_do_not_name() -> None:
     aep = company("0000004904", "AMERICAN ELECTRIC POWER COMPANY, INC.")
     assert not names_company("Which American utility grew fastest?", aep)
     assert names_company("American Electric Power's 2024 liabilities", aep)
+    camden = company("0000906345", "CAMDEN PROPERTY TRUST")  # v2graph g0003
+    assert not names_company("Simon Property Group led the list.", camden)
+    smci = company("0001375365", "SUPER MICRO COMPUTER, INC.")  # g0017, g0052
+    assert not names_company("Advanced Micro Devices and other computer makers", smci)
+    assert names_company("Super Micro Computer filed an 8-K.", smci)
 
 
 def test_ticker_style_without_tickers() -> None:  # t0091 Mosaic
@@ -999,6 +1004,8 @@ RELATIVE = ("relative_time",)
          "DHI đã báo cáo lợi nhuận ròng là bao nhiêu trong năm tài chính vừa rồi?"),
         ("Two quarters ago, what were the main results CRH highlighted for its second quarter?",
          "Cách đây hai quý, CRH nêu những kết quả chính nào của quý 2?"),
+        ("How has RMD's long-term debt changed over its last three fiscal years?",
+         "Nợ dài hạn của RMD thay đổi thế nào trong ba năm tài chính gần nhất?"),
     ],
 )  # fmt: skip
 def test_relative_wording_read_in_both_languages(english: str, vietnamese: str) -> None:

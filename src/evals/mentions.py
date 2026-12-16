@@ -44,7 +44,8 @@ GENERIC_NAME_WORDS = frozenset(
      "union", "federal", "mutual", "republic", "interactive", "labs",
      "laboratories", "instruments", "aerospace", "industrial", "logistics",
      "income", "real", "estate", "equity", "fund", "funds", "news", "cruise",
-     "waste", "light", "gas", "oil"}
+     "waste", "light", "gas", "oil", "property", "computer", "computers",
+     "semiconductors", "beverage", "beverages", "micro", "super"}
 )  # fmt: skip
 # SEC conformed names end in a state code: `CORP/TX`, `CO/`, `INC /DE/`.
 _STATE_SUFFIX = re.compile(r"\s*/[A-Za-z]{0,3}/?\s*$")

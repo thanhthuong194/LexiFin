@@ -81,8 +81,9 @@ def test_deterministic_for_seed_and_differs_across_seeds() -> None:
 
 # sha256 of the seed-3 tasks (one jsonl line each) as sampled when candidates
 # still held their full answers: picking on the light fields and recomputing
-# answers for the picked ones must give the same tasks.
-SEED_3_DIGEST = "d17ce50bd6922bc414e4b3bb50c15d0e6dfcca0a41989c110c62465614d6905d"
+# answers for the picked ones must give the same tasks (hints name the
+# auditor of auditor-cohort templates since 2026-12-16).
+SEED_3_DIGEST = "0848de76cdfbc9ea361359c562812f036defdb5a9222f0c81bda15d7c5642072"
 
 
 def test_candidates_hold_no_answer_and_tasks_unchanged() -> None:
@@ -195,6 +196,7 @@ def test_assembled_tasks_validate_and_jsonl_round_trip(tmp_path: Path) -> None:
     for task in tasks:
         assert task.graph is not None and task.data_kind == "graph"
         assert task.hint and task.cell["template"] == task.graph.template
+        assert "  " not in task.hint and "()" not in task.hint  # no blank name
         assert EvalTask.model_validate_json(jsonl_line(task)) == task
         if (
             "cohort" in task.graph.params
