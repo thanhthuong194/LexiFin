@@ -37,7 +37,8 @@ class Mention:
 
     @property
     def mention_id(self) -> str:
-        return f"{self.text_sha256[:16]}:{self.start}:{self.end}"
+        # The filer is part of it: boilerplate text repeats across filers.
+        return f"{self.cik}:{self.text_sha256[:16]}:{self.start}:{self.end}"
 
 
 @dataclass(frozen=True)

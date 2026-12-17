@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.llm.base import ChatModel, EmbeddingModel, Reranker
-from src.llm.cache import CachedChatModel
+from src.llm.cache import CachedChatModel, cache_settings
 from src.llm.config import (
     ChatProfile,
     EmbeddingProfile,
@@ -107,12 +107,7 @@ def get_chat(
         chat = ThrottledChatModel(chat, profile.requests_per_minute)
     if cache_dir is None:
         return chat
-    # The model id, not the name one server gives it (Groq and Cerebras serve
-    # gpt-oss-120b under different names): a provider swap keeps the cache.
-    settings = profile.model_dump_json(
-        exclude={"timeout_s", "max_retries", "served_model", "requests_per_minute"}
-    )
-    return CachedChatModel(chat, cache_dir, settings)
+    return CachedChatModel(chat, cache_dir, cache_settings(profile))
 
 
 def get_embedder(

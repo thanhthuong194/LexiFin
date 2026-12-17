@@ -9,6 +9,7 @@ from src.data_pipeline.transforms.graph_rag.gazetteer import Gazetteer, Gazettee
 from src.data_pipeline.transforms.graph_rag.inputs import TextUnit, text_sha256
 from src.data_pipeline.transforms.graph_rag.mentions import (
     GlinerNer,
+    NerConfig,
     NerSpan,
     find_mentions,
 )
@@ -36,6 +37,7 @@ class FakeNer:
 
     def __init__(self, found: dict[str, tuple[str, float]]) -> None:
         self.found = found
+        self.config = NerConfig(("fake",))
 
     def predict(self, texts: Sequence[str]) -> list[list[NerSpan]]:
         spans = []

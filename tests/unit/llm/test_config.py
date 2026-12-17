@@ -219,7 +219,10 @@ def test_registry_wraps_cached_chat_and_builds_gemini_embedder(
     assert isinstance(get_embedder("gemini", profiles=profiles), GeminiEmbedding)
 
 
-def test_cache_key_ignores_the_served_name(tmp_path: Path) -> None:
+def test_cache_key_ignores_the_served_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHAT_QUERY_BASE_URL", "http://localhost:1/v1")
     base = "[chat.query]\nprovider = 'openai_compat'\nmodel = 'openai/gpt-oss-120b'\n"
     keys = []
     for served in ("", "served_model = 'gpt-oss-120b'\n"):
@@ -230,7 +233,10 @@ def test_cache_key_ignores_the_served_name(tmp_path: Path) -> None:
     assert keys[0] == keys[1]
 
 
-def test_throttle_spaces_calls_and_skips_cache_hits(tmp_path: Path) -> None:
+def test_throttle_spaces_calls_and_skips_cache_hits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CHAT_JUDGE_BASE_URL", "http://localhost:1/v1")
     now = [0.0]
     slept: list[float] = []
 

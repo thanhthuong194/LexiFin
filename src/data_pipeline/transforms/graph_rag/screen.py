@@ -52,6 +52,25 @@ def _span(mention: Mention, start: int, end: int) -> tuple[int, int]:
     return mention.start - start, mention.end - start
 
 
+def screenable(pair: Pair) -> bool:
+    """A mention pair with both spans in the text: the screen model scores it.
+    Text items and pairs with the implicit filer go to the LLM tier unscored."""
+
+    return (
+        pair.item == "pair"
+        and pair.object is not None
+        and bool(pair.subject.text)
+        and bool(pair.object.text)
+    )
+
+
+def unscored(pairs: Iterable[Pair], scores: Mapping[str, ScreenScore]) -> list[str]:
+    """IDs of screenable pairs without a score (route() would send them to the
+    LLM tier, so scores from an older export would spend LLM calls)."""
+
+    return [p.pair_id for p in pairs if screenable(p) and p.pair_id not in scores]
+
+
 def export_pairs(
     units_by_key: Mapping[tuple[str, str], TextUnit],
     pairs: Iterable[Pair],
@@ -64,9 +83,7 @@ def export_pairs(
 
     rows: dict[str, list[object]] = {name: [] for name in EXPORT_SCHEMA.names}
     for pair in pairs:
-        if pair.item != "pair" or pair.object is None:
-            continue
-        if not pair.subject.text or not pair.object.text:
+        if not screenable(pair) or pair.object is None:
             continue
         text = units_by_key[(pair.cik, pair.text_sha256)].text
         start, end = pair.window

@@ -18,6 +18,7 @@ from src.data_pipeline.transforms.graph_rag.screen import (
     export_pairs,
     read_scores,
     route,
+    unscored,
 )
 
 SCHEMA = load_schema()
@@ -164,3 +165,11 @@ def test_calibration_counts_lost_relations_and_kept_agreement() -> None:
     assert (low["dropped"], low["lost"], low["lost_share"]) == (2, 1, 0.5)
     assert (low["kept"], low["kept_agree"]) == (2, 0.5)
     assert (high["kept"], high["kept_agree"]) == (1, 0.0)
+
+
+def test_unscored_lists_screenable_pairs_without_a_score() -> None:
+    scored, missing = _pair(ACME, WIDGET), _pair(ACME, APPLE)
+    implicit = replace(scored, subject=replace(ACME, text=""))
+    scores = {scored.pair_id: ScreenScore("none", 0.1)}
+    # The implicit-filer pair is never exported, so it needs no score.
+    assert unscored([scored, missing, implicit], scores) == [missing.pair_id]

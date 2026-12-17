@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import bisect
 import importlib
+import json
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -25,6 +26,7 @@ from src.data_pipeline.transforms.graph_rag.inputs import TextUnit
 from src.data_pipeline.transforms.native_rag.sentences import split_sentences
 
 GLINER_MODEL = "urchade/gliner_large-v2.1"
+GLINER_REVISION = "abd49a1f1ebc12af1be84d06f6848221cf96dcad"
 # Schema node type -> GLiNER label (RiskCategory and Segment are not NER).
 NER_LABELS = {
     "Company": "organization",
@@ -34,6 +36,7 @@ NER_LABELS = {
     "Agreement": "agreement",
     "LegalCase": "legal case",
 }
+_NODE_TYPES = {label: node_type for node_type, label in NER_LABELS.items()}
 # `US` (United States) and `Us` are left out on purpose.
 _FILER = re.compile(
     r"\b(?:[Ww]e|[Oo]urs?|us|[Oo]urselves|[Tt]he (?:Company|Registrant))\b"
@@ -48,17 +51,49 @@ class NerSpan:
     score: float
 
 
+@dataclass(frozen=True)
+class NerConfig:
+    """Everything that decides NER spans; also the mention cache fingerprint
+    and the metadata of exported segments / precomputed spans."""
+
+    labels: tuple[str, ...]  # GLiNER labels, in prompt order
+    threshold: float = 0.5
+    max_words: int = 200
+    model: str = GLINER_MODEL
+    revision: str = GLINER_REVISION
+
+    @classmethod
+    def for_types(cls, node_types: Iterable[str], **kwargs: Any) -> NerConfig:
+        labels = tuple(NER_LABELS[t] for t in node_types if t in NER_LABELS)
+        return cls(labels, **kwargs)
+
+    def metadata(self) -> dict[str, str]:
+        return {
+            "model": self.model,
+            "revision": self.revision,
+            "labels": json.dumps(list(self.labels)),
+            "threshold": repr(self.threshold),
+            "max_words": str(self.max_words),
+        }
+
+    def node_type(self, label: str) -> str:
+        return _NODE_TYPES[label]
+
+
 class NerModel(Protocol):
+    @property
+    def config(self) -> NerConfig: ...
+
     def predict(self, texts: Sequence[str]) -> list[list[NerSpan]]:
         """Spans per text, character offsets into that text."""
         ...
 
 
 class GlinerNer:
-    """GLiNER on CPU or GPU; `gliner` (and `torch`) are imported on first use.
+    """GLiNER on GPU when visible (fp32, TF32 off) else CPU; `gliner` (and
+    `torch`) are imported on first use.
 
-    Texts are cut at sentence ends into segments of at most `max_words`
-    words (GLiNER truncates past ~384), predicted in batches.
+    Texts are cut by `ner_segments`, predicted in batches.
     """
 
     def __init__(
@@ -66,31 +101,28 @@ class GlinerNer:
         node_types: Iterable[str] = NER_LABELS,
         *,
         threshold: float = 0.5,
-        model_name: str = GLINER_MODEL,
         batch_size: int = 8,
         max_words: int = 200,
     ) -> None:
-        self._labels = {NER_LABELS[t]: t for t in node_types if t in NER_LABELS}
-        self._threshold = threshold
-        self._model_name = model_name
+        self.config = NerConfig.for_types(
+            node_types, threshold=threshold, max_words=max_words
+        )
         self._batch_size = batch_size
-        self._max_words = max_words
         self._model: Any = None
 
     def predict(self, texts: Sequence[str]) -> list[list[NerSpan]]:
+        config = self.config
         if self._model is None:
-            # Optional `graph` extra: imported only when NER runs.
-            gliner = importlib.import_module("gliner")
-            self._model = gliner.GLiNER.from_pretrained(self._model_name)
+            self._model = load_gliner(config)
         segments = [(i, start, piece) for i, text in enumerate(texts)
-                    for start, piece in _segments(text, self._max_words)]  # fmt: skip
+                    for start, piece in ner_segments(text, config.max_words)]  # fmt: skip
         results: list[list[NerSpan]] = [[] for _ in texts]
         if not segments:
             return results
         predictions = self._model.inference(
             [piece for _, _, piece in segments],
-            list(self._labels),
-            threshold=self._threshold,
+            list(config.labels),
+            threshold=config.threshold,
             batch_size=self._batch_size,
         )
         for (i, offset, _), found in zip(segments, predictions, strict=True):
@@ -98,7 +130,7 @@ class GlinerNer:
                 NerSpan(
                     offset + e["start"],
                     offset + e["end"],
-                    self._labels[e["label"]],
+                    config.node_type(e["label"]),
                     float(e["score"]),
                 )
                 for e in found
@@ -106,9 +138,25 @@ class GlinerNer:
         return results
 
 
-def _segments(text: str, max_words: int) -> list[tuple[int, str]]:
+def load_gliner(config: NerConfig) -> Any:
+    """The pinned GLiNER revision in eval mode, on CUDA when visible."""
+
+    # Optional `graph` extra: imported only when NER runs.
+    torch = importlib.import_module("torch")
+    gliner = importlib.import_module("gliner")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    model = gliner.GLiNER.from_pretrained(
+        config.model, revision=config.revision, map_location=device
+    )
+    model.eval()
+    return model
+
+
+def ner_segments(text: str, max_words: int) -> list[tuple[int, str]]:
     """(offset, text) runs of whole sentences of at most `max_words` words
-    (a longer sentence is its own segment)."""
+    (a longer sentence is its own segment; GLiNER truncates past ~384)."""
 
     segments: list[tuple[int, str]] = []
     start = position = words = 0

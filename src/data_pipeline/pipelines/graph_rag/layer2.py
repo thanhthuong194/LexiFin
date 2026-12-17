@@ -10,14 +10,17 @@ from __future__ import annotations
 import json
 import logging
 import tomllib
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
-from itertools import batched
+from collections import deque
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from src.data_pipeline.contracts.graph_rag.layer2 import (
@@ -38,6 +41,7 @@ from src.data_pipeline.storage.iceberg import (
     open_gold_catalog,
     open_silver_catalog_read_only,
 )
+from src.data_pipeline.transforms.graph_rag.chat_pool import timed_out
 from src.data_pipeline.transforms.graph_rag.edges import build_edges
 from src.data_pipeline.transforms.graph_rag.extraction import (
     PROMPTS,
@@ -45,8 +49,16 @@ from src.data_pipeline.transforms.graph_rag.extraction import (
     extract,
     extractor_version,
 )
-from src.data_pipeline.transforms.graph_rag.gazetteer import Gazetteer, name_key
-from src.data_pipeline.transforms.graph_rag.inputs import TextUnit, text_sha256
+from src.data_pipeline.transforms.graph_rag.gazetteer import (
+    Gazetteer,
+    common_words,
+    name_key,
+)
+from src.data_pipeline.transforms.graph_rag.inputs import (
+    TextUnit,
+    text_sha256,
+    unit_texts,
+)
 from src.data_pipeline.transforms.graph_rag.mentions import NerModel, find_mentions
 from src.data_pipeline.transforms.graph_rag.pairs import (
     candidate_pairs,
@@ -138,20 +150,67 @@ def signature_units(
     return list(units.values())
 
 
+def corpus_common_words(
+    work_dir: Path, gold_dir: Path, schema: Layer2Schema
+) -> frozenset[str]:
+    """Common words of every unit of every filer (whatever --ciks or slice a
+    run selects), computed once into `<work_dir>/mentions/common_words.txt`
+    (deleting mentions/ resets both)."""
+
+    path = work_dir / "mentions" / "common_words.txt"
+    if not path.exists():
+        words = common_words(unit_texts(gold_dir, schema))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".tmp")
+        partial.write_text("".join(f"{w}\n" for w in sorted(words)), encoding="utf-8")
+        partial.replace(path)
+    lines = path.read_text(encoding="utf-8").split("\n")
+    return frozenset(line for line in lines if line)
+
+
 # Mentions: the slow step with GLiNER, cached in shards so a stop resumes.
+class MentionCacheMismatch(RuntimeError):
+    """The mention cache was written with another NER mode or config."""
+
+
 class MentionCache:
-    """Mentions per unit under `<work_dir>/mentions/`: shard Parquet files plus
-    `done.txt`, the unit keys whose mentions are written."""
+    """Mentions per unit under `<work_dir>/mentions/`: shard Parquet files,
+    `done.txt` (the unit keys whose mentions are written) and `ner.json`, the
+    NER fingerprint they were computed with (one per cache, never mixed)."""
 
     def __init__(self, work_dir: Path) -> None:
         self.dir = work_dir / "mentions"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.done_path = self.dir / "done.txt"
+        self.ner_path = self.dir / "ner.json"
 
     def done(self) -> set[str]:
         if not self.done_path.exists():
             return set()
         return set(self.done_path.read_text(encoding="utf-8").split())
+
+    def pending(self, units: Sequence[TextUnit]) -> list[TextUnit]:
+        done = self.done()
+        return [u for u in units if _unit_id(u) not in done]
+
+    def check_ner(self, ner: NerModel | None) -> None:
+        """Record the NER fingerprint on first use; reject a different one."""
+
+        wanted = ner_fingerprint(ner)
+        if not self.ner_path.exists():
+            if self.done_path.exists():
+                raise MentionCacheMismatch(
+                    f"{self.dir} has no {self.ner_path.name}: delete the dir, or "
+                    f"write {json.dumps(wanted)} to it if that made the mentions"
+                )
+            self.ner_path.write_text(json.dumps(wanted), encoding="utf-8")
+            return
+        stored = json.loads(self.ner_path.read_text(encoding="utf-8"))
+        if stored != wanted:
+            raise MentionCacheMismatch(
+                f"{self.dir} was computed with NER {stored}, this run uses "
+                f"{wanted}: use another --work-dir or delete {self.dir}"
+            )
 
     def write(self, units: Sequence[TextUnit], mentions: Sequence[Mention]) -> None:
         shard = len(list(self.dir.glob("part-*.parquet")))
@@ -162,12 +221,23 @@ class MentionCache:
             handle.writelines(f"{_unit_id(u)}\n" for u in units)
 
     def read(self, wanted: Collection[str]) -> dict[str, list[Mention]]:
+        """Mentions of the `wanted` unit keys. A unit's rows come from the
+        first shard holding it: a stop between a shard and `done.txt` leaves
+        that shard behind, and the rerun writes the same unit again."""
+
         found: dict[str, list[Mention]] = {key: [] for key in wanted}
+        lookup = pa.array(list(found), pa.string())
+        seen: set[str] = set()
         for path in sorted(self.dir.glob("part-*.parquet")):
-            for row in pq.read_table(path).to_pylist():
+            table = pq.read_table(path)
+            keys = pc.binary_join_element_wise(table["cik"], table["text_sha256"], ":")
+            rows = table.filter(pc.is_in(keys, value_set=lookup)).to_pylist()
+            shard_keys = {f"{row['cik']}:{row['text_sha256']}" for row in rows}
+            for row in rows:
                 key = f"{row['cik']}:{row['text_sha256']}"
-                if key in found:
+                if key not in seen:
                     found[key].append(Mention(**row))
+            seen |= shard_keys
         for mentions in found.values():
             mentions.sort(key=lambda m: m.start)
         return found
@@ -175,6 +245,12 @@ class MentionCache:
 
 def _unit_id(unit: TextUnit) -> str:
     return f"{unit.cik}:{unit.text_sha256}"
+
+
+def ner_fingerprint(ner: NerModel | None) -> dict[str, Any]:
+    if ner is None:
+        return {"ner": False}
+    return {"ner": True, **ner.config.metadata()}
 
 
 def is_noise(mention: Mention, common: Collection[str]) -> bool:
@@ -202,8 +278,8 @@ def unit_mentions(
     """Mentions of every unit, computing only units not in the cache; the
     noise filter runs on read, so changing it needs no new NER pass."""
 
-    done = cache.done()
-    todo = [u for u in units if _unit_id(u) not in done]
+    cache.check_ner(ner)
+    todo = cache.pending(units)
     for start in range(0, len(todo), MENTION_UNITS_PER_SHARD):
         shard = todo[start : start + MENTION_UNITS_PER_SHARD]
         cache.write(shard, [m for u in shard for m in find_mentions(u, gazetteer, ner)])
@@ -303,6 +379,15 @@ class Counts:
     units_failed: int = 0  # provider refused the unit (too large) or bad output
     stopped: str | None = None  # provider error that ended the run (quota…)
 
+    def add(self, other: Counts) -> None:
+        """Sum another unit's counts into these; the first stop wins."""
+
+        for item in fields(self):
+            if item.name != "stopped":
+                total = getattr(self, item.name) + getattr(other, item.name)
+                setattr(self, item.name, total)
+        self.stopped = self.stopped or other.stopped
+
 
 def unit_claims(
     unit: TextUnit,
@@ -383,13 +468,20 @@ class ExtractorVersionMismatch(RuntimeError):
     pass
 
 
+type UnitResult = tuple[list[dict[str, Any]], list[MissedPair]]
+
+
 def extract_claims(
     units: Sequence[TextUnit],
     signatures: Sequence[TextUnit],
     mentions: Mapping[str, list[Mention]],
     run: Run,
+    *,
+    workers: int = 1,
 ) -> Counts:
-    """Append the claims of every unit not yet in Gold (steps 2–6)."""
+    """Append the claims of every unit not yet in Gold (steps 2–6). Units run
+    on `workers` threads but are consumed and committed in order, so claims
+    do not depend on the worker count."""
 
     stored = _stored_claims(run.gold_dir)
     if {r["extractor_version"] for r in stored} - {run.version}:
@@ -406,34 +498,77 @@ def extract_claims(
     )
     counts.units_skipped = len(units) + len(signatures) - len(todo)
     signature_ids = {_unit_id(u) for u in signatures}
+
+    def work(unit: TextUnit) -> tuple[Counts, UnitResult | None]:
+        unit_counts = Counts()
+        result = _one_unit(
+            unit,
+            mentions,
+            run,
+            unit_counts,
+            is_signature=_unit_id(unit) in signature_ids,
+        )
+        return unit_counts, result
+
     run.work_dir.mkdir(parents=True, exist_ok=True)
-    with (run.work_dir / "missed_pairs.jsonl").open("a", encoding="utf-8") as log:
-        for batch in batched(todo, UNITS_PER_COMMIT, strict=False):
-            rows: list[dict[str, Any]] = []
-            for unit in batch:
-                done_unit = _one_unit(
-                    unit,
-                    mentions,
-                    run,
-                    counts,
-                    is_signature=_unit_id(unit) in signature_ids,
-                )
-                if done_unit is None:
-                    if counts.stopped:
-                        break
-                    continue
-                unit_rows, missed = done_unit
+    rows: list[dict[str, Any]] = []
+    uncommitted = 0
+    with (
+        (run.work_dir / "missed_pairs.jsonl").open("a", encoding="utf-8") as log,
+        closing(_in_order(todo, work, workers)) as results,
+    ):
+        for unit, (unit_counts, result) in results:
+            counts.add(unit_counts)
+            uncommitted += 1
+            if result is not None:
+                unit_rows, missed = result
                 rows += unit_rows
                 for item in missed:
                     record = {"unit": _unit_id(unit), **asdict(item)}
                     log.write(json.dumps(record) + "\n")
-            _append_claims(run.gold_dir, rows)
-            counts.claims += len(rows)
-            LOGGER.info("graph_rag_layer2_claims", extra=asdict(counts))
             if counts.stopped:
-                LOGGER.warning("graph_rag_layer2_stopped", extra=asdict(counts))
                 break
+            if uncommitted == UNITS_PER_COMMIT:
+                _commit(run.gold_dir, rows, counts)
+                rows, uncommitted = [], 0
+    if uncommitted:
+        _commit(run.gold_dir, rows, counts)
+    if counts.stopped:
+        LOGGER.warning("graph_rag_layer2_stopped", extra=asdict(counts))
     return counts
+
+
+def _commit(gold_dir: Path, rows: Sequence[dict[str, Any]], counts: Counts) -> None:
+    _append_claims(gold_dir, rows)
+    counts.claims += len(rows)
+    LOGGER.info("graph_rag_layer2_claims", extra=asdict(counts))
+
+
+def _in_order[T, R](
+    items: Sequence[T], work: Callable[[T], R], workers: int
+) -> Generator[tuple[T, R]]:
+    """(item, work(item)) in item order. One worker: computed lazily, one at a
+    time. More: at most 2 × workers items in flight; closing the iterator
+    cancels those not started and waits for the running ones."""
+
+    if workers <= 1:
+        for item in items:
+            yield item, work(item)
+        return
+    with ThreadPoolExecutor(workers, thread_name_prefix="layer2-extract") as pool:
+        pending: deque[tuple[T, Future[R]]] = deque()
+        try:
+            for item in items:
+                pending.append((item, pool.submit(work, item)))
+                if len(pending) >= 2 * workers:
+                    first, future = pending.popleft()
+                    yield first, future.result()
+            while pending:
+                first, future = pending.popleft()
+                yield first, future.result()
+        finally:
+            for _, future in pending:
+                future.cancel()
 
 
 def _one_unit(
@@ -443,7 +578,7 @@ def _one_unit(
     counts: Counts,
     *,
     is_signature: bool,
-) -> tuple[list[dict[str, Any]], list[MissedPair]] | None:
+) -> UnitResult | None:
     """Claim rows and missed pairs of one unit; None when the provider refused
     it (`counts.stopped` set when the run must stop)."""
 
@@ -458,7 +593,7 @@ def _one_unit(
     try:
         unit_rows, missed = unit_claims(unit, pairs, rule, run, counts)
     except LLMProviderError as error:
-        if error.status_code != TOO_LARGE:
+        if error.status_code != TOO_LARGE and not timed_out(error):
             counts.stopped = str(error)
             return None
         _unit_failed(unit, error, counts)

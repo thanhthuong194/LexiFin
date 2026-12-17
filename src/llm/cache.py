@@ -7,15 +7,27 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from src.llm.base import ChatModel
+from src.llm.config import ChatProfile
 from src.llm.types import ChatOptions, ChatResult, Message
 
 CACHE_FORMAT = 1
+
+
+def cache_settings(profile: ChatProfile) -> str:
+    """Profile part of the cache key. The model id, not the name one server
+    gives it (Groq and Cerebras serve gpt-oss-120b under different names): a
+    provider swap keeps the cache."""
+
+    return profile.model_dump_json(
+        exclude={"timeout_s", "max_retries", "served_model", "requests_per_minute"}
+    )
 
 
 class CachedChatModel:
@@ -66,6 +78,7 @@ class CachedChatModel:
 
 def _write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(f".{os.getpid()}.tmp")
+    # Process and thread: concurrent writers never share a temp file.
+    temporary = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
     temporary.write_bytes(data)
     temporary.replace(path)

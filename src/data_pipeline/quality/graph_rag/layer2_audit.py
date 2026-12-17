@@ -9,7 +9,7 @@ best claim is not a relation claim of that relation. Rows are dicts
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from src.data_pipeline.quality.native_rag.audit import AuditReport
@@ -31,11 +31,16 @@ def _check_keys(tables: Mapping[str, Sequence[Row]], report: AuditReport) -> Non
 
 
 def _check_quotes(
-    claims: Sequence[Row], text_of: TextLookup, report: AuditReport
+    claims: Sequence[Row],
+    text_of: TextLookup,
+    report: AuditReport,
+    scope: Collection[str] | None,
 ) -> None:
     bad = []
     for claim in claims:
         if claim["verdict"] not in ("relation", "other") or not claim["quote"]:
+            continue
+        if scope is not None and claim["text_sha256"] not in scope:
             continue
         text = text_of(claim["text_sha256"])
         if text is None or not quote_in_text(claim["quote"], text):
@@ -92,13 +97,18 @@ def _check_edge_claims(
 
 
 def audit_layer2(
-    tables: Mapping[str, Sequence[Row]], schema: Layer2Schema, text_of: TextLookup
+    tables: Mapping[str, Sequence[Row]],
+    schema: Layer2Schema,
+    text_of: TextLookup,
+    *,
+    quote_scope: Collection[str] | None = None,
 ) -> AuditReport:
-    """Check the four layer-2 tables, keyed by table name (`claims`, ...)."""
+    """Check the four layer-2 tables, keyed by table name (`claims`, ...).
+    `quote_scope`: text hashes whose quotes are checked (None = every claim)."""
 
     report = AuditReport()
     _check_keys(tables, report)
-    _check_quotes(tables["claims"], text_of, report)
+    _check_quotes(tables["claims"], text_of, report, quote_scope)
     _check_domain_range(tables, schema, report)
     _check_edge_claims(tables, report)
     return report

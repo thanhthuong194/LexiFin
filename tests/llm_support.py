@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -50,6 +51,28 @@ class FakeChat:
     ) -> ChatResult:
         self.calls.append((list(messages), options))
         return self.replies.pop(0)
+
+
+@dataclass
+class KeyedChat:
+    """Thread-safe: answers each request with `answer(prompt text)`, whatever
+    the call order, and records every prompt."""
+
+    answer: Callable[[str], ChatResult]
+    prompts: list[str] = field(default_factory=list)
+    provider: str = "fake"
+    model: str = "fake-model"
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def generate(
+        self, messages: Sequence[Message], options: ChatOptions | None = None
+    ) -> ChatResult:
+        prompt = "\n".join(
+            b.text for m in messages for b in m.content if isinstance(b, TextBlock)
+        )
+        with self._lock:
+            self.prompts.append(prompt)
+        return self.answer(prompt)
 
 
 @dataclass

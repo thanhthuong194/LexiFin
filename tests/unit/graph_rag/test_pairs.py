@@ -7,7 +7,11 @@ from datetime import date
 from src.data_pipeline.contracts.graph_rag.layer2 import Pair
 from src.data_pipeline.transforms.graph_rag.gazetteer import Gazetteer, GazetteerEntry
 from src.data_pipeline.transforms.graph_rag.inputs import TextUnit, text_sha256
-from src.data_pipeline.transforms.graph_rag.mentions import NerSpan, find_mentions
+from src.data_pipeline.transforms.graph_rag.mentions import (
+    NerConfig,
+    NerSpan,
+    find_mentions,
+)
 from src.data_pipeline.transforms.graph_rag.pairs import (
     candidate_pairs,
     signature_claims,
@@ -36,6 +40,7 @@ def unit(text: str, topic: str = "business") -> TextUnit:
 class FakeNer:
     def __init__(self, people: Sequence[str]) -> None:
         self.people = people
+        self.config = NerConfig(("fake",))
 
     def predict(self, texts: Sequence[str]) -> list[list[NerSpan]]:
         return [
