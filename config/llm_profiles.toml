@@ -30,16 +30,15 @@ temperature = 0.0
 timeout_s = 300
 
 # Reads a question before retrieval (language, translation, companies,
-# filters). Same model, own key (quota per key). The cache ignores
-# `served_model`, so switching Groq/Cerebras keeps it.
+# filters). vLLM on Kaggle (2x T4, fp16, TP=2), thinking off: strict JSON.
+# A model change invalidates earlier retrieval baselines (gpt-oss-120b).
 [chat.query]
 provider = "openai_compat"
-model = "openai/gpt-oss-120b"
-served_model = "gpt-oss-120b"
+model = "Qwen/Qwen3.5-9B"
 max_tokens = 4096
 temperature = 0.0
-effort = "low"
 timeout_s = 60
+options = { chat_template_kwargs = { enable_thinking = false } }
 
 # Grades answers. Must be another model family than the generator (and
 # not Claude, which writes the eval sets). Cerebras (generous free quota);
@@ -82,11 +81,11 @@ timeout_s = 120
 requests_per_minute = 1
 
 # Steps 5-6: does the quote state the claim; ambiguous entity pairs. Another
-# family than chat.extract. vLLM on Kaggle (2x T4), thinking off: a yes/no
-# answer with a one-line reason.
+# family than chat.extract. Same server as chat.query, thinking off: a
+# yes/no answer with a one-line reason.
 [chat.verify]
 provider = "openai_compat"
-model = "Qwen/Qwen3-8B"
+model = "Qwen/Qwen3.5-9B"
 max_tokens = 1024
 temperature = 0.0
 timeout_s = 120
