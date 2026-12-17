@@ -640,7 +640,10 @@ def checked_plan(
     filed = _with_months(filed, relative)
     return QueryPlan(
         question=question,
-        language=analysis.language.lower() or "und",
+        # Vietnamese letters decide: small models mislabel vi as en.
+        language="vi"
+        if VIETNAMESE.search(question)
+        else analysis.language.lower() or "und",
         corpora=chosen,
         texts=texts,
         companies=tuple(

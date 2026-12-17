@@ -344,6 +344,15 @@ def test_english_question_keeps_its_own_text_without_a_second_call() -> None:
     assert plan.texts == {"en": question} and len(chat.calls) == 1
 
 
+def test_vietnamese_letters_override_a_wrong_model_language() -> None:
+    question = "Những công ty nào do Ernst & Young kiểm toán?"
+    assert checked_plan(question, _analysis(language="en"), CORPORA).language == "vi"
+    assert (
+        checked_plan("Apple revenue", _analysis(language="EN"), CORPORA).language
+        == "en"
+    )
+
+
 @pytest.mark.parametrize(
     ("question", "language", "years", "periods", "latest"),
     [
